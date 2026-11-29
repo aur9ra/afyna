@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: MPL-2.0
+
+"""Nonbinding grouping proposals for exact-title album candidates."""
+
+from dataclasses import dataclass
+
+from .album_candidates import ExactTitleAlbumCandidate
+
+
+@dataclass(frozen=True)
+class AlbumGroupingProposal:
+    """Support from one exact stated album-artist credit for a candidate.
+
+    A proposal does not establish album membership, completeness, or boundaries.
+    """
+
+    candidate: ExactTitleAlbumCandidate
+    stated_album_artist_credit: str
+
+
+def propose_grouping_from_uniform_album_artist_credit(
+    candidate: ExactTitleAlbumCandidate,
+) -> AlbumGroupingProposal | None:
+    """Propose a nonempty candidate whose occurrences state the same credit.
+
+    Credits are compared exactly as stated. A singleton qualifies on its own
+    stated attribution. Returning ``None`` does not count against common
+    membership.
+    """
+    occurrences = iter(candidate.characterizations)
+    first = next(occurrences, None)
+    if first is None:
+        return None
+
+    first_credit = first.album_artist_credit.single_stated_value
+    if first_credit is None or any(
+        occurrence.album_artist_credit.single_stated_value != first_credit
+        for occurrence in occurrences
+    ):
+        return None
+
+    return AlbumGroupingProposal(
+        candidate=candidate, stated_album_artist_credit=first_credit
+    )

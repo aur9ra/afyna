@@ -7,6 +7,10 @@ from .album_candidates import (
     ExactTitleAlbumCandidateFormationResult,
     form_exact_title_album_candidates,
 )
+from .album_grouping_proposals import (
+    AlbumGroupingProposal,
+    propose_grouping_from_uniform_album_artist_credit,
+)
 from .audio.file_formats.flac.metadata import observe_flac_metadata
 from .audio.observation import (
     AudioFileMetadataEntry,
@@ -22,6 +26,7 @@ from .metadata_inventory import (
 )
 
 __all__ = [
+    "AlbumGroupingProposal",
     "AudioFileMetadataEntry",
     "AudioFileObservation",
     "AudioFileObservationFailure",
@@ -36,4 +41,5 @@ __all__ = [
     "form_exact_title_album_candidates",
     "observe_flac_metadata",
     "observe_metadata_inventory",
+    "propose_grouping_from_uniform_album_artist_credit",
 ]
