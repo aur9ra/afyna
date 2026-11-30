@@ -9,7 +9,9 @@ from .album_candidates import (
 )
 from .album_grouping_proposals import (
     AlbumArtistCreditGroupingProposal,
+    TrackArtistCreditGroupingProposal,
     propose_grouping_from_uniform_album_artist_credit,
+    propose_grouping_from_uniform_track_artist_credit,
 )
 from .audio.file_formats.flac.metadata import observe_flac_metadata
 from .audio.observation import (
@@ -37,9 +39,11 @@ __all__ = [
     "FileDiscoveryInventory",
     "MetadataObservationInventory",
     "MetadataObservationOccurrence",
+    "TrackArtistCreditGroupingProposal",
     "discover_files",
     "form_exact_title_album_candidates",
     "observe_flac_metadata",
     "observe_metadata_inventory",
     "propose_grouping_from_uniform_album_artist_credit",
+    "propose_grouping_from_uniform_track_artist_credit",
 ]

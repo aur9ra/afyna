@@ -14,6 +14,13 @@ class MetadataFieldCharacterization:
     matching_entries: tuple[AudioFileMetadataEntry, ...]
 
     @property
+    def has_nonblank_value(self) -> bool:
+        """Whether any matching entry has a nonempty, non-whitespace value."""
+        return any(
+            entry.value and not entry.value.isspace() for entry in self.matching_entries
+        )
+
+    @property
     def single_stated_value(self) -> str | None:
         """Return the common nonblank value without normalizing it."""
         if not self.matching_entries:

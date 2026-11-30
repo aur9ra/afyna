@@ -42,3 +42,44 @@ def propose_grouping_from_uniform_album_artist_credit(
     return AlbumArtistCreditGroupingProposal(
         candidate=candidate, stated_album_artist_credit=first_credit
     )
+
+
+@dataclass(frozen=True)
+class TrackArtistCreditGroupingProposal:
+    """Support from one exact stated track-artist credit for a candidate.
+
+    A proposal does not infer album-artist attribution or establish membership,
+    completeness, release identity, or resolved boundaries.
+    """
+
+    candidate: ExactTitleAlbumCandidate
+    stated_track_artist_credit: str
+
+
+def propose_grouping_from_uniform_track_artist_credit(
+    candidate: ExactTitleAlbumCandidate,
+) -> TrackArtistCreditGroupingProposal | None:
+    """Propose a nonempty candidate with one literal track-artist credit.
+
+    Every occurrence must state that credit, and no retained album-artist
+    entry may be nonblank. A singleton can qualify on its own stated credit.
+    """
+    occurrences = iter(candidate.characterizations)
+    first_occurrence = next(occurrences, None)
+    if (
+        first_occurrence is None
+        or first_occurrence.album_artist_credit.has_nonblank_value
+    ):
+        return None
+
+    first_credit = first_occurrence.track_artist_credit.single_stated_value
+    if first_credit is None or any(
+        occurrence.album_artist_credit.has_nonblank_value
+        or occurrence.track_artist_credit.single_stated_value != first_credit
+        for occurrence in occurrences
+    ):
+        return None
+
+    return TrackArtistCreditGroupingProposal(
+        candidate=candidate, stated_track_artist_credit=first_credit
+    )

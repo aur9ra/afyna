@@ -12,6 +12,7 @@ from afyna import (
     ExactTitleAlbumCandidate,
     form_exact_title_album_candidates,
     propose_grouping_from_uniform_album_artist_credit,
+    propose_grouping_from_uniform_track_artist_credit,
 )
 from afyna.audio.characterization import AudioFileMetadataCharacterization
 from afyna.audio.metadata_formats.vorbis_comment.characterization import (
@@ -124,3 +125,97 @@ def test_case_distinct_title_candidates_qualify_independently():
         assert proposal is not None
         assert proposal.candidate is candidate
         assert proposal.stated_album_artist_credit == "Artist"
+
+
+def test_track_artist_proposal_for_singleton_without_album_artist():
+    literal = " Stated Artist "
+    only = _characterization("only.flac", track_artist_credit=literal)
+    candidate = ExactTitleAlbumCandidate("Album", (only,))
+
+    proposal = propose_grouping_from_uniform_track_artist_credit(candidate)
+
+    assert proposal is not None
+    assert proposal.candidate is candidate
+    assert proposal.stated_track_artist_credit == literal
+
+
+def test_uniform_track_artist_qualifies_with_blank_album_artists_and_repetitions():
+    literal = "Stated Artist"
+    absent = _characterization("same.flac", track_artist_credit=literal)
+    blank = _characterization("same.flac", "", "\u2003", track_artist_credit=literal)
+    candidate = ExactTitleAlbumCandidate("Album", (absent, blank, absent))
+
+    proposal = propose_grouping_from_uniform_track_artist_credit(candidate)
+
+    assert proposal is not None
+    assert proposal.candidate is candidate
+    assert proposal.stated_track_artist_credit == literal
+
+
+def test_empty_candidate_yields_no_track_artist_proposal():
+    candidate = ExactTitleAlbumCandidate("Album", ())
+
+    assert propose_grouping_from_uniform_track_artist_credit(candidate) is None
+
+
+def test_singleton_without_track_artist_yields_no_proposal():
+    only = _characterization("only.flac")
+    candidate = ExactTitleAlbumCandidate("Album", (only,))
+
+    assert propose_grouping_from_uniform_track_artist_credit(candidate) is None
+
+
+@pytest.mark.parametrize(
+    "track_artist_values",
+    [(), ("\t",), ("Artist", "Other")],
+    ids=["absent", "blank", "conflicting"],
+)
+def test_unavailable_track_artist_vetoes_a_uniform_credit(
+    track_artist_values: tuple[str, ...],
+):
+    stated = _characterization("stated.flac", track_artist_credit="Artist")
+    unavailable = characterize_vorbis_comment(
+        AudioFileObservation(
+            Path("other.flac"),
+            (AudioFileMetadataEntry("ALBUM", "Album"),)
+            + tuple(
+                AudioFileMetadataEntry("ARTIST", value) for value in track_artist_values
+            ),
+        )
+    )
+    candidate = ExactTitleAlbumCandidate("Album", (stated, unavailable))
+
+    assert propose_grouping_from_uniform_track_artist_credit(candidate) is None
+
+
+def test_track_artist_comparison_is_literal_even_for_the_same_path():
+    first = _characterization("same.flac", track_artist_credit="Artist")
+    second = _characterization("same.flac", track_artist_credit="Artist ")
+    candidate = ExactTitleAlbumCandidate("Album", (first, second))
+
+    assert propose_grouping_from_uniform_track_artist_credit(candidate) is None
+
+
+@pytest.mark.parametrize(
+    ("first_album_artist_values", "second_album_artist_values"),
+    [
+        (("Artist",), ("Artist",)),
+        ((), ("Artist",)),
+        ((), ("", "Artist")),
+        ((), ("Artist", "Other")),
+    ],
+    ids=["uniform", "partial-same-literal", "mixed-blank-nonblank", "conflicting"],
+)
+def test_nonblank_album_artist_evidence_vetoes_a_track_artist_proposal(
+    first_album_artist_values: tuple[str, ...],
+    second_album_artist_values: tuple[str, ...],
+):
+    first = _characterization(
+        "first.flac", *first_album_artist_values, track_artist_credit="Artist"
+    )
+    second = _characterization(
+        "second.flac", *second_album_artist_values, track_artist_credit="Artist"
+    )
+    candidate = ExactTitleAlbumCandidate("Album", (first, second))
+
+    assert propose_grouping_from_uniform_track_artist_credit(candidate) is None
