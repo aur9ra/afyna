@@ -8,7 +8,7 @@ from .album_candidates import (
     form_exact_title_album_candidates,
 )
 from .album_grouping_proposals import (
-    AlbumGroupingProposal,
+    AlbumArtistCreditGroupingProposal,
     propose_grouping_from_uniform_album_artist_credit,
 )
 from .audio.file_formats.flac.metadata import observe_flac_metadata
@@ -26,7 +26,7 @@ from .metadata_inventory import (
 )
 
 __all__ = [
-    "AlbumGroupingProposal",
+    "AlbumArtistCreditGroupingProposal",
     "AudioFileMetadataEntry",
     "AudioFileObservation",
     "AudioFileObservationFailure",

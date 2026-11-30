@@ -8,7 +8,7 @@ from .album_candidates import ExactTitleAlbumCandidate
 
 
 @dataclass(frozen=True)
-class AlbumGroupingProposal:
+class AlbumArtistCreditGroupingProposal:
     """Support from one exact stated album-artist credit for a candidate.
 
     A proposal does not establish album membership, completeness, or boundaries.
@@ -20,7 +20,7 @@ class AlbumGroupingProposal:
 
 def propose_grouping_from_uniform_album_artist_credit(
     candidate: ExactTitleAlbumCandidate,
-) -> AlbumGroupingProposal | None:
+) -> AlbumArtistCreditGroupingProposal | None:
     """Propose a nonempty candidate whose occurrences state the same credit.
 
     Credits are compared exactly as stated. A singleton qualifies on its own
@@ -39,6 +39,6 @@ def propose_grouping_from_uniform_album_artist_credit(
     ):
         return None
 
-    return AlbumGroupingProposal(
+    return AlbumArtistCreditGroupingProposal(
         candidate=candidate, stated_album_artist_credit=first_credit
     )
