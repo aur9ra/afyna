@@ -23,14 +23,14 @@ def _characterization(
     path: str,
     *album_artist_values: str,
     title: str = "Album",
-    track_artist: str | None = None,
+    track_artist_credit: str | None = None,
 ) -> AudioFileMetadataCharacterization:
     entries = [AudioFileMetadataEntry("ALBUM", title)]
     entries.extend(
         AudioFileMetadataEntry("ALBUMARTIST", value) for value in album_artist_values
     )
-    if track_artist is not None:
-        entries.append(AudioFileMetadataEntry("ARTIST", track_artist))
+    if track_artist_credit is not None:
+        entries.append(AudioFileMetadataEntry("ARTIST", track_artist_credit))
     return characterize_vorbis_comment(AudioFileObservation(Path(path), tuple(entries)))
 
 
@@ -46,12 +46,17 @@ def test_singleton_qualifies_on_its_own_stated_attribution():
     assert proposal.stated_album_artist_credit == literal
 
 
-def test_uniform_album_credit_preserves_all_occurrences_despite_track_credits():
+def test_uniform_album_credit_preserves_all_occurrences_despite_track_artist_credits():
     album_artist_credit = "Various Artists"
     first = _characterization(
-        "first.flac", album_artist_credit, album_artist_credit, track_artist="One"
+        "first.flac",
+        album_artist_credit,
+        album_artist_credit,
+        track_artist_credit="One",
     )
-    second = _characterization("second.flac", album_artist_credit, track_artist="Two")
+    second = _characterization(
+        "second.flac", album_artist_credit, track_artist_credit="Two"
+    )
     third = _characterization("third.flac", album_artist_credit)
     candidate = ExactTitleAlbumCandidate("Album", (first, second, third, first))
 
@@ -63,8 +68,10 @@ def test_uniform_album_credit_preserves_all_occurrences_despite_track_credits():
 
 
 def test_different_album_credits_disqualify_observations_of_the_same_path():
-    first = _characterization("same.flac", "First", track_artist="Track Artist")
-    second = _characterization("same.flac", "Second", track_artist="Track Artist")
+    first = _characterization("same.flac", "First", track_artist_credit="Track Artist")
+    second = _characterization(
+        "same.flac", "Second", track_artist_credit="Track Artist"
+    )
     candidate = ExactTitleAlbumCandidate("Album", (first, second))
 
     assert propose_grouping_from_uniform_album_artist_credit(candidate) is None
@@ -84,9 +91,9 @@ def test_empty_candidate_yields_no_proposal():
 def test_any_unavailable_album_credit_prevents_a_proposal(
     album_artist_values: tuple[str, ...],
 ):
-    stated = _characterization("stated.flac", "Artist", track_artist="Artist")
+    stated = _characterization("stated.flac", "Artist", track_artist_credit="Artist")
     unavailable = _characterization(
-        "other.flac", *album_artist_values, track_artist="Artist"
+        "other.flac", *album_artist_values, track_artist_credit="Artist"
     )
     singleton = ExactTitleAlbumCandidate("Album", (unavailable,))
     partially_stated = ExactTitleAlbumCandidate("Album", (stated, unavailable))

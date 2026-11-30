@@ -34,4 +34,4 @@ class AudioFileMetadataCharacterization:
     observation: AudioFileObservation
     album_title: MetadataFieldCharacterization
     album_artist_credit: MetadataFieldCharacterization
-    artist_credit: MetadataFieldCharacterization
+    track_artist_credit: MetadataFieldCharacterization

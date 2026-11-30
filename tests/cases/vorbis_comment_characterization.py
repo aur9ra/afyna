@@ -27,7 +27,7 @@ def _assert_field(
 def test_interleaved_entries_preserve_alias_order_duplicates_and_literal_values():
     padded_credit = "\t Isis \u2003"
     spaced_credit = AudioFileMetadataEntry("aLbUm ArTiSt", padded_credit)
-    artist = AudioFileMetadataEntry("aRtIsT", "Isis")
+    track_artist_entry = AudioFileMetadataEntry("aRtIsT", "Isis")
     album = AudioFileMetadataEntry("aLbUm", "Panopticon")
     underscored_credit = AudioFileMetadataEntry("ALBum_arTIST", padded_credit)
     other = AudioFileMetadataEntry("TITLE", "So Did We")
@@ -37,7 +37,7 @@ def test_interleaved_entries_preserve_alias_order_duplicates_and_literal_values(
         Path("not-a-flac.mp3"),
         (
             spaced_credit,
-            artist,
+            track_artist_entry,
             album,
             underscored_credit,
             other,
@@ -55,7 +55,7 @@ def test_interleaved_entries_preserve_alias_order_duplicates_and_literal_values(
         (spaced_credit, underscored_credit, compact_credit),
         padded_credit,
     )
-    _assert_field(result.artist_credit, (artist,), "Isis")
+    _assert_field(result.track_artist_credit, (track_artist_entry,), "Isis")
 
 
 def test_near_miss_and_unrelated_names_do_not_match():
@@ -82,7 +82,7 @@ def test_near_miss_and_unrelated_names_do_not_match():
     assert result.observation is observation
     _assert_field(result.album_title, (), None)
     _assert_field(result.album_artist_credit, (), None)
-    _assert_field(result.artist_credit, (), None)
+    _assert_field(result.track_artist_credit, (), None)
 
 
 @pytest.mark.parametrize("entries", [None, ()], ids=["absent", "present-empty"])
@@ -96,19 +96,19 @@ def test_no_entries_retains_original_metadata_state(
     assert result.observation is observation
     _assert_field(result.album_title, (), None)
     _assert_field(result.album_artist_credit, (), None)
-    _assert_field(result.artist_credit, (), None)
+    _assert_field(result.track_artist_credit, (), None)
 
 
-def test_artist_does_not_supply_album_artist_credit():
-    artist = AudioFileMetadataEntry("ARTIST", "Bj\u00f6rk")
-    observation = AudioFileObservation(Path("record"), (artist,))
+def test_track_artist_credit_does_not_supply_album_artist_credit():
+    track_artist_entry = AudioFileMetadataEntry("ARTIST", "Bj\u00f6rk")
+    observation = AudioFileObservation(Path("record"), (track_artist_entry,))
 
     result = characterize_vorbis_comment(observation)
 
     assert result.observation is observation
     _assert_field(result.album_title, (), None)
     _assert_field(result.album_artist_credit, (), None)
-    _assert_field(result.artist_credit, (artist,), "Bj\u00f6rk")
+    _assert_field(result.track_artist_credit, (track_artist_entry,), "Bj\u00f6rk")
 
 
 @pytest.mark.parametrize(
@@ -132,28 +132,31 @@ def test_album_artist_aliases_with_literal_conflicts_do_not_choose_a_spelling(
     variant: str,
 ):
     album = AudioFileMetadataEntry("ALBUM", "Lateralus")
-    artist = AudioFileMetadataEntry("ARTIST", "Tool")
+    track_artist_entry = AudioFileMetadataEntry("ARTIST", "Tool")
     first = AudioFileMetadataEntry("ALBUM ARTIST", "Tool")
     second = AudioFileMetadataEntry("ALBUMARTIST", variant)
-    observation = AudioFileObservation(Path("record"), (album, artist, first, second))
+    observation = AudioFileObservation(
+        Path("record"), (album, track_artist_entry, first, second)
+    )
 
     result = characterize_vorbis_comment(observation)
 
     assert result.observation is observation
     _assert_field(result.album_title, (album,), "Lateralus")
     _assert_field(result.album_artist_credit, (first, second), None)
-    _assert_field(result.artist_credit, (artist,), "Tool")
+    _assert_field(result.track_artist_credit, (track_artist_entry,), "Tool")
 
 
-def test_distinct_artist_credits_leave_the_other_fields_unaffected():
-    first = AudioFileMetadataEntry("ARTIST", "Cult of Luna")
+def test_distinct_track_artist_credits_leave_the_other_fields_unaffected():
+    first_track_artist_entry = AudioFileMetadataEntry("ARTIST", "Cult of Luna")
     album = AudioFileMetadataEntry("ALBUM", "Mariner")
     album_artist = AudioFileMetadataEntry(
         "ALBUM_ARTIST", "Cult of Luna & Julie Christmas"
     )
-    second = AudioFileMetadataEntry("artist", "Julie Christmas")
+    second_track_artist_entry = AudioFileMetadataEntry("artist", "Julie Christmas")
     observation = AudioFileObservation(
-        Path("record"), (first, album, album_artist, second)
+        Path("record"),
+        (first_track_artist_entry, album, album_artist, second_track_artist_entry),
     )
 
     result = characterize_vorbis_comment(observation)
@@ -165,4 +168,8 @@ def test_distinct_artist_credits_leave_the_other_fields_unaffected():
         (album_artist,),
         "Cult of Luna & Julie Christmas",
     )
-    _assert_field(result.artist_credit, (first, second), None)
+    _assert_field(
+        result.track_artist_credit,
+        (first_track_artist_entry, second_track_artist_entry),
+        None,
+    )

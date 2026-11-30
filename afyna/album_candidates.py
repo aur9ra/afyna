@@ -40,8 +40,8 @@ def form_exact_title_album_candidates(
 
     Titles use literal equality, so punctuation, case, whitespace, and
     Unicode representation differences stay separate. Album-artist and
-    artist evidence do not affect assignment. A characterization without a
-    single stated title is retained individually in ``unplaced``.
+    track-artist credits do not affect assignment. A characterization without
+    a single stated title is retained individually in ``unplaced``.
     """
     grouped: dict[str, list[AudioFileMetadataCharacterization]] = {}
     unplaced: list[AudioFileMetadataCharacterization] = []

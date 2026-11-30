@@ -257,7 +257,7 @@ def test_directly_constructed_characterizations_are_retained():
         ),
         album_title=MetadataFieldCharacterization((first_album_entry,)),
         album_artist_credit=empty_field,
-        artist_credit=empty_field,
+        track_artist_credit=empty_field,
     )
     untitled = AudioFileMetadataCharacterization(
         observation=AudioFileObservation(
@@ -265,14 +265,14 @@ def test_directly_constructed_characterizations_are_retained():
         ),
         album_title=empty_field,
         album_artist_credit=empty_field,
-        artist_credit=empty_field,
+        track_artist_credit=empty_field,
     )
     second_album_entry = AudioFileMetadataEntry("Album Title", "Shared")
     second = AudioFileMetadataCharacterization(
         observation=AudioFileObservation(Path("second.audio"), (second_album_entry,)),
         album_title=MetadataFieldCharacterization((second_album_entry,)),
         album_artist_credit=empty_field,
-        artist_credit=empty_field,
+        track_artist_credit=empty_field,
     )
 
     result = form_exact_title_album_candidates([first, untitled, second])

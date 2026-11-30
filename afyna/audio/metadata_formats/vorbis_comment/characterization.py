@@ -15,7 +15,7 @@ def characterize_vorbis_comment(
     """Interpret an observation already designated as Vorbis comments."""
     album_entries = []
     album_artist_entries = []
-    artist_entries = []
+    track_artist_entries = []
     for entry in observation.metadata_entries or ():
         # guard against Unicode uppercasing that maps non-ASCII letters to ASCII
         if not entry.name.isascii():
@@ -26,11 +26,11 @@ def characterize_vorbis_comment(
         elif name in ("ALBUMARTIST", "ALBUM ARTIST", "ALBUM_ARTIST"):
             album_artist_entries.append(entry)
         elif name == "ARTIST":
-            artist_entries.append(entry)
+            track_artist_entries.append(entry)
 
     return AudioFileMetadataCharacterization(
         observation=observation,
         album_title=MetadataFieldCharacterization(tuple(album_entries)),
         album_artist_credit=MetadataFieldCharacterization(tuple(album_artist_entries)),
-        artist_credit=MetadataFieldCharacterization(tuple(artist_entries)),
+        track_artist_credit=MetadataFieldCharacterization(tuple(track_artist_entries)),
     )
