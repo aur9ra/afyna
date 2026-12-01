@@ -9,7 +9,10 @@ from .album_candidates import (
 )
 from .album_grouping_proposals import (
     AlbumArtistCreditGroupingProposal,
+    AlbumCandidateWithoutProposal,
+    AlbumGroupingProposalResult,
     TrackArtistCreditGroupingProposal,
+    propose_album_groupings,
     propose_grouping_from_uniform_album_artist_credit,
     propose_grouping_from_uniform_track_artist_credit,
 )
@@ -29,6 +32,8 @@ from .metadata_inventory import (
 
 __all__ = [
     "AlbumArtistCreditGroupingProposal",
+    "AlbumCandidateWithoutProposal",
+    "AlbumGroupingProposalResult",
     "AudioFileMetadataEntry",
     "AudioFileObservation",
     "AudioFileObservationFailure",
@@ -44,6 +49,7 @@ __all__ = [
     "form_exact_title_album_candidates",
     "observe_flac_metadata",
     "observe_metadata_inventory",
+    "propose_album_groupings",
     "propose_grouping_from_uniform_album_artist_credit",
     "propose_grouping_from_uniform_track_artist_credit",
 ]

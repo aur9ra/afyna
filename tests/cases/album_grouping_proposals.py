@@ -7,10 +7,16 @@ from pathlib import Path
 import pytest
 
 from afyna import (
+    AlbumArtistCreditGroupingProposal,
+    AlbumCandidateWithoutProposal,
+    AlbumGroupingProposalResult,
     AudioFileMetadataEntry,
     AudioFileObservation,
     ExactTitleAlbumCandidate,
+    ExactTitleAlbumCandidateFormationResult,
+    TrackArtistCreditGroupingProposal,
     form_exact_title_album_candidates,
+    propose_album_groupings,
     propose_grouping_from_uniform_album_artist_credit,
     propose_grouping_from_uniform_track_artist_credit,
 )
@@ -240,3 +246,74 @@ def test_nonblank_album_artist_evidence_vetoes_a_track_artist_proposal(
     candidate = ExactTitleAlbumCandidate("Album", (first, second))
 
     assert propose_grouping_from_uniform_track_artist_credit(candidate) is None
+
+
+def test_formation_consumer_preserves_candidate_order_and_identity():
+    track_artist = _characterization(
+        "track.flac", title="Track credit", track_artist_values=("Track Artist",)
+    )
+    partially_credited = _characterization(
+        "partial.flac",
+        title="Unresolved",
+        album_artist_values=("Album Artist",),
+        track_artist_values=("Track Artist",),
+    )
+    uncredited = _characterization(
+        "uncredited.flac", title="Unresolved", track_artist_values=("Track Artist",)
+    )
+    album_artist = _characterization(
+        "album.flac", title="Album credit", album_artist_values=("Album Artist",)
+    )
+    track_candidate = ExactTitleAlbumCandidate(
+        "Track credit", (track_artist, track_artist)
+    )
+    unresolved_candidate = ExactTitleAlbumCandidate(
+        "Unresolved", (partially_credited, uncredited, partially_credited)
+    )
+    album_candidate = ExactTitleAlbumCandidate("Album credit", (album_artist,))
+    formation = ExactTitleAlbumCandidateFormationResult(
+        (track_candidate, unresolved_candidate, album_candidate), ()
+    )
+
+    result = propose_album_groupings(formation)
+
+    assert isinstance(result, AlbumGroupingProposalResult)
+    track_outcome, unresolved_outcome, album_outcome = result.candidate_outcomes
+    assert isinstance(track_outcome, TrackArtistCreditGroupingProposal)
+    assert track_outcome.candidate is track_candidate
+    assert track_outcome.stated_track_artist_credit == "Track Artist"
+    assert isinstance(unresolved_outcome, AlbumCandidateWithoutProposal)
+    assert unresolved_outcome.candidate is unresolved_candidate
+    assert isinstance(album_outcome, AlbumArtistCreditGroupingProposal)
+    assert album_outcome.candidate is album_candidate
+    assert album_outcome.stated_album_artist_credit == "Album Artist"
+
+
+def test_formation_consumer_passes_through_unplaced_with_repetitions():
+    credited = _characterization("credited.flac", album_artist_values=("Artist",))
+    untitled = _characterization(
+        "untitled.flac", title="", album_artist_values=("Artist",)
+    )
+    other_untitled = _characterization(
+        "other.flac", title="\t", track_artist_values=("Track Artist",)
+    )
+    formation = ExactTitleAlbumCandidateFormationResult(
+        (ExactTitleAlbumCandidate("Album", (credited,)),),
+        (untitled, other_untitled, untitled),
+    )
+
+    result = propose_album_groupings(formation)
+
+    assert result.unplaced is formation.unplaced
+
+
+def test_all_unplaced_formation_has_no_candidate_outcomes():
+    untitled = _characterization(
+        "untitled.flac", title="", track_artist_values=("Artist",)
+    )
+    formation = ExactTitleAlbumCandidateFormationResult((), (untitled,))
+
+    result = propose_album_groupings(formation)
+
+    assert result.candidate_outcomes == ()
+    assert result.unplaced is formation.unplaced

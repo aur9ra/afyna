@@ -4,7 +4,11 @@
 
 from dataclasses import dataclass
 
-from .album_candidates import ExactTitleAlbumCandidate
+from .album_candidates import (
+    ExactTitleAlbumCandidate,
+    ExactTitleAlbumCandidateFormationResult,
+)
+from .audio.characterization import AudioFileMetadataCharacterization
 
 
 @dataclass(frozen=True)
@@ -82,4 +86,43 @@ def propose_grouping_from_uniform_track_artist_credit(
 
     return TrackArtistCreditGroupingProposal(
         candidate=candidate, stated_track_artist_credit=first_credit
+    )
+
+
+@dataclass(frozen=True)
+class AlbumCandidateWithoutProposal:
+    """A whole candidate unsupported by any current proposal rule."""
+
+    candidate: ExactTitleAlbumCandidate
+
+
+@dataclass(frozen=True)
+class AlbumGroupingProposalResult:
+    """One nonbinding outcome per candidate, in formation order.
+
+    Original candidates and individually unplaced characterizations are
+    retained unchanged. Original global interleaving is not reconstructed.
+    """
+
+    candidate_outcomes: tuple[
+        AlbumArtistCreditGroupingProposal
+        | TrackArtistCreditGroupingProposal
+        | AlbumCandidateWithoutProposal,
+        ...,
+    ]
+    unplaced: tuple[AudioFileMetadataCharacterization, ...]
+
+
+def propose_album_groupings(
+    formation: ExactTitleAlbumCandidateFormationResult,
+) -> AlbumGroupingProposalResult:
+    """Apply the current rules to whole candidates, leaving unplaced evidence alone."""
+    return AlbumGroupingProposalResult(
+        candidate_outcomes=tuple(
+            propose_grouping_from_uniform_album_artist_credit(candidate)
+            or propose_grouping_from_uniform_track_artist_credit(candidate)
+            or AlbumCandidateWithoutProposal(candidate)
+            for candidate in formation.candidates
+        ),
+        unplaced=formation.unplaced,
     )
