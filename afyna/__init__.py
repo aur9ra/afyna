@@ -8,12 +8,12 @@ from .album_candidates import (
     form_exact_title_album_candidates,
 )
 from .album_grouping_proposals import (
-    AlbumArtistCreditGroupingProposal,
+    AlbumArtistCreditSetGroupingProposal,
     AlbumCandidateWithoutProposal,
     AlbumGroupingProposalResult,
     TrackArtistCreditGroupingProposal,
     propose_album_groupings,
-    propose_grouping_from_uniform_album_artist_credit,
+    propose_grouping_from_uniform_album_artist_credit_set,
     propose_grouping_from_uniform_track_artist_credit,
 )
 from .audio.file_formats.flac.metadata import observe_flac_metadata
@@ -31,7 +31,7 @@ from .metadata_inventory import (
 )
 
 __all__ = [
-    "AlbumArtistCreditGroupingProposal",
+    "AlbumArtistCreditSetGroupingProposal",
     "AlbumCandidateWithoutProposal",
     "AlbumGroupingProposalResult",
     "AudioFileMetadataEntry",
@@ -50,6 +50,6 @@ __all__ = [
     "observe_flac_metadata",
     "observe_metadata_inventory",
     "propose_album_groupings",
-    "propose_grouping_from_uniform_album_artist_credit",
+    "propose_grouping_from_uniform_album_artist_credit_set",
     "propose_grouping_from_uniform_track_artist_credit",
 ]

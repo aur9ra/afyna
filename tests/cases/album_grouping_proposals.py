@@ -7,9 +7,8 @@ from pathlib import Path
 import pytest
 
 from afyna import (
-    AlbumArtistCreditGroupingProposal,
+    AlbumArtistCreditSetGroupingProposal,
     AlbumCandidateWithoutProposal,
-    AlbumGroupingProposalResult,
     AudioFileMetadataEntry,
     AudioFileObservation,
     ExactTitleAlbumCandidate,
@@ -17,7 +16,7 @@ from afyna import (
     TrackArtistCreditGroupingProposal,
     form_exact_title_album_candidates,
     propose_album_groupings,
-    propose_grouping_from_uniform_album_artist_credit,
+    propose_grouping_from_uniform_album_artist_credit_set,
     propose_grouping_from_uniform_track_artist_credit,
 )
 from afyna.audio.characterization import AudioFileMetadataCharacterization
@@ -43,94 +42,37 @@ def _characterization(
     return characterize_vorbis_comment(AudioFileObservation(Path(path), tuple(entries)))
 
 
-def test_singleton_qualifies_on_its_own_stated_attribution():
+def test_singleton_qualifies_on_its_own_stated_literal():
     literal = "Stated Artist "
     only = _characterization("only.flac", album_artist_values=(literal,))
     candidate = ExactTitleAlbumCandidate("Album", (only,))
 
-    proposal = propose_grouping_from_uniform_album_artist_credit(candidate)
+    proposal = propose_grouping_from_uniform_album_artist_credit_set(candidate)
 
     assert proposal is not None
     assert proposal.candidate is candidate
-    assert proposal.stated_album_artist_credit == literal
+    assert proposal.stated_album_artist_credits == frozenset({literal})
 
 
-def test_uniform_album_credit_preserves_all_occurrences_despite_track_artist_credits():
-    album_artist_credit = "Various Artists"
+def test_uniform_single_literal_across_occurrences_qualifies():
     first = _characterization(
         "first.flac",
-        album_artist_values=(album_artist_credit, album_artist_credit),
+        album_artist_values=("Various Artists", "Various Artists"),
         track_artist_values=("One",),
     )
     second = _characterization(
         "second.flac",
-        album_artist_values=(album_artist_credit,),
+        album_artist_values=("Various Artists",),
         track_artist_values=("Two",),
     )
-    third = _characterization("third.flac", album_artist_values=(album_artist_credit,))
+    third = _characterization("third.flac", album_artist_values=("Various Artists",))
     candidate = ExactTitleAlbumCandidate("Album", (first, second, third, first))
 
-    proposal = propose_grouping_from_uniform_album_artist_credit(candidate)
+    proposal = propose_grouping_from_uniform_album_artist_credit_set(candidate)
 
     assert proposal is not None
     assert proposal.candidate is candidate
-    assert proposal.stated_album_artist_credit == album_artist_credit
-
-
-def test_different_album_credits_disqualify_observations_of_the_same_path():
-    first = _characterization(
-        "same.flac",
-        album_artist_values=("First",),
-        track_artist_values=("Track Artist",),
-    )
-    second = _characterization(
-        "same.flac",
-        album_artist_values=("Second",),
-        track_artist_values=("Track Artist",),
-    )
-    candidate = ExactTitleAlbumCandidate("Album", (first, second))
-
-    assert propose_grouping_from_uniform_album_artist_credit(candidate) is None
-
-
-def test_empty_candidate_yields_no_proposal():
-    candidate = ExactTitleAlbumCandidate("Album", ())
-
-    assert propose_grouping_from_uniform_album_artist_credit(candidate) is None
-
-
-@pytest.mark.parametrize(
-    "album_artist_values",
-    [(), ("\u2003",), ("Artist", ""), ("Artist", "Other")],
-    ids=["absent", "blank-only", "mixed", "distinct"],
-)
-def test_any_unavailable_album_credit_prevents_a_proposal(
-    album_artist_values: tuple[str, ...],
-):
-    stated = _characterization(
-        "stated.flac",
-        album_artist_values=("Artist",),
-        track_artist_values=("Artist",),
-    )
-    unavailable = _characterization(
-        "other.flac",
-        album_artist_values=album_artist_values,
-        track_artist_values=("Artist",),
-    )
-    singleton = ExactTitleAlbumCandidate("Album", (unavailable,))
-    partially_stated = ExactTitleAlbumCandidate("Album", (stated, unavailable))
-
-    assert propose_grouping_from_uniform_album_artist_credit(singleton) is None
-    assert propose_grouping_from_uniform_album_artist_credit(partially_stated) is None
-
-
-@pytest.mark.parametrize("other_credit", ["artist", "Artist "], ids=["case", "space"])
-def test_album_credit_comparison_is_literal(other_credit: str):
-    first = _characterization("first.flac", album_artist_values=("Artist",))
-    second = _characterization("second.flac", album_artist_values=(other_credit,))
-    candidate = ExactTitleAlbumCandidate("Album", (first, second))
-
-    assert propose_grouping_from_uniform_album_artist_credit(candidate) is None
+    assert proposal.stated_album_artist_credits == frozenset({"Various Artists"})
 
 
 def test_case_distinct_title_candidates_qualify_independently():
@@ -146,10 +88,111 @@ def test_case_distinct_title_candidates_qualify_independently():
     assert upper_candidate.album_title == "ALBUM"
     assert lower_candidate.album_title == "album"
     for candidate in (upper_candidate, lower_candidate):
-        proposal = propose_grouping_from_uniform_album_artist_credit(candidate)
+        proposal = propose_grouping_from_uniform_album_artist_credit_set(candidate)
         assert proposal is not None
         assert proposal.candidate is candidate
-        assert proposal.stated_album_artist_credit == "Artist"
+        assert proposal.stated_album_artist_credits == frozenset({"Artist"})
+
+
+def test_singleton_with_two_album_artist_field_aliases_qualifies():
+    only = characterize_vorbis_comment(
+        AudioFileObservation(
+            Path("only.flac"),
+            (
+                AudioFileMetadataEntry("ALBUM", "Album"),
+                AudioFileMetadataEntry("ALBUMARTIST", "First Artist"),
+                AudioFileMetadataEntry("ALBUM_ARTIST", "Second Artist"),
+            ),
+        )
+    )
+    candidate = ExactTitleAlbumCandidate("Album", (only,))
+
+    proposal = propose_grouping_from_uniform_album_artist_credit_set(candidate)
+
+    assert proposal is not None
+    assert proposal.candidate is candidate
+    assert proposal.stated_album_artist_credits == frozenset(
+        {"First Artist", "Second Artist"}
+    )
+
+
+def test_reordered_and_repeated_literals_form_the_same_set():
+    first = _characterization(
+        "first.flac", album_artist_values=("Alpha", "Beta", "Alpha")
+    )
+    second = _characterization("second.flac", album_artist_values=("Beta", "Alpha"))
+    candidate = ExactTitleAlbumCandidate("Album", (first, second))
+
+    proposal = propose_grouping_from_uniform_album_artist_credit_set(candidate)
+
+    assert proposal is not None
+    assert proposal.candidate is candidate
+    assert proposal.stated_album_artist_credits == frozenset({"Alpha", "Beta"})
+
+
+def test_empty_candidate_yields_no_album_artist_set_proposal():
+    candidate = ExactTitleAlbumCandidate("Album", ())
+
+    assert propose_grouping_from_uniform_album_artist_credit_set(candidate) is None
+
+
+@pytest.mark.parametrize(
+    "other_album_artist_values",
+    [
+        (),
+        ("Alpha",),
+        ("Alpha", "Gamma"),
+        ("Alpha", "Beta", ""),
+        ("Alpha", "Beta", "\u2003"),
+        ("alpha", "Beta"),
+        ("Alpha ", "Beta"),
+    ],
+    ids=[
+        "absent",
+        "missing-entry",
+        "partial-overlap",
+        "mixed-empty",
+        "mixed-whitespace",
+        "case-difference",
+        "surrounding-whitespace",
+    ],
+)
+def test_nonmatching_album_artist_sets_prevent_a_proposal(
+    other_album_artist_values: tuple[str, ...],
+):
+    stated = _characterization("same.flac", album_artist_values=("Alpha", "Beta"))
+    other = _characterization(
+        "same.flac", album_artist_values=other_album_artist_values
+    )
+    candidate = ExactTitleAlbumCandidate("Album", (stated, other))
+
+    assert propose_grouping_from_uniform_album_artist_credit_set(candidate) is None
+
+
+@pytest.mark.parametrize(
+    "album_artist_values",
+    [
+        (),
+        ("",),
+        ("\u2003",),
+        ("Alpha", ""),
+        ("Alpha", "\u2003"),
+    ],
+    ids=[
+        "absent",
+        "empty",
+        "whitespace-only",
+        "mixed-empty",
+        "mixed-whitespace",
+    ],
+)
+def test_ineligible_singleton_album_artist_evidence_prevents_proposal(
+    album_artist_values: tuple[str, ...],
+):
+    only = _characterization("only.flac", album_artist_values=album_artist_values)
+    candidate = ExactTitleAlbumCandidate("Album", (only,))
+
+    assert propose_grouping_from_uniform_album_artist_credit_set(candidate) is None
 
 
 def test_track_artist_proposal_for_singleton_without_album_artist():
@@ -252,6 +295,11 @@ def test_formation_consumer_preserves_candidate_order_and_identity():
     track_artist = _characterization(
         "track.flac", title="Track credit", track_artist_values=("Track Artist",)
     )
+    set_artist = _characterization(
+        "set.flac",
+        title="Set credit",
+        album_artist_values=("First Artist", "Second Artist"),
+    )
     partially_credited = _characterization(
         "partial.flac",
         title="Unresolved",
@@ -267,26 +315,33 @@ def test_formation_consumer_preserves_candidate_order_and_identity():
     track_candidate = ExactTitleAlbumCandidate(
         "Track credit", (track_artist, track_artist)
     )
+    set_candidate = ExactTitleAlbumCandidate("Set credit", (set_artist,))
     unresolved_candidate = ExactTitleAlbumCandidate(
         "Unresolved", (partially_credited, uncredited, partially_credited)
     )
     album_candidate = ExactTitleAlbumCandidate("Album credit", (album_artist,))
     formation = ExactTitleAlbumCandidateFormationResult(
-        (track_candidate, unresolved_candidate, album_candidate), ()
+        (track_candidate, set_candidate, unresolved_candidate, album_candidate), ()
     )
 
     result = propose_album_groupings(formation)
 
-    assert isinstance(result, AlbumGroupingProposalResult)
-    track_outcome, unresolved_outcome, album_outcome = result.candidate_outcomes
+    track_outcome, set_outcome, unresolved_outcome, album_outcome = (
+        result.candidate_outcomes
+    )
     assert isinstance(track_outcome, TrackArtistCreditGroupingProposal)
     assert track_outcome.candidate is track_candidate
     assert track_outcome.stated_track_artist_credit == "Track Artist"
+    assert isinstance(set_outcome, AlbumArtistCreditSetGroupingProposal)
+    assert set_outcome.candidate is set_candidate
+    assert set_outcome.stated_album_artist_credits == frozenset(
+        {"First Artist", "Second Artist"}
+    )
     assert isinstance(unresolved_outcome, AlbumCandidateWithoutProposal)
     assert unresolved_outcome.candidate is unresolved_candidate
-    assert isinstance(album_outcome, AlbumArtistCreditGroupingProposal)
+    assert isinstance(album_outcome, AlbumArtistCreditSetGroupingProposal)
     assert album_outcome.candidate is album_candidate
-    assert album_outcome.stated_album_artist_credit == "Album Artist"
+    assert album_outcome.stated_album_artist_credits == frozenset({"Album Artist"})
 
 
 def test_formation_consumer_passes_through_unplaced_with_repetitions():

@@ -8,43 +8,58 @@ from .album_candidates import (
     ExactTitleAlbumCandidate,
     ExactTitleAlbumCandidateFormationResult,
 )
-from .audio.characterization import AudioFileMetadataCharacterization
+from .audio.characterization import (
+    AudioFileMetadataCharacterization,
+    MetadataFieldCharacterization,
+)
 
 
 @dataclass(frozen=True)
-class AlbumArtistCreditGroupingProposal:
-    """Support from one exact stated album-artist credit for a candidate.
+class AlbumArtistCreditSetGroupingProposal:
+    """Support from one exact stated album-artist literal set for a candidate.
 
-    A proposal does not establish album membership, completeness, or boundaries.
+    A proposal does not choose a preferred credit or establish album
+    membership, completeness, or boundaries.
     """
 
     candidate: ExactTitleAlbumCandidate
-    stated_album_artist_credit: str
+    stated_album_artist_credits: frozenset[str]
 
 
-def propose_grouping_from_uniform_album_artist_credit(
+def _stated_album_artist_credit_set(
+    credit: MetadataFieldCharacterization,
+) -> frozenset[str] | None:
+    """Return the exact literals unless absent or any entry is blank."""
+    values = [entry.value for entry in credit.matching_entries]
+    if not values or any(not value or value.isspace() for value in values):
+        return None
+    return frozenset(values)
+
+
+def propose_grouping_from_uniform_album_artist_credit_set(
     candidate: ExactTitleAlbumCandidate,
-) -> AlbumArtistCreditGroupingProposal | None:
-    """Propose a nonempty candidate whose occurrences state the same credit.
+) -> AlbumArtistCreditSetGroupingProposal | None:
+    """Propose a nonempty candidate whose occurrences state the same literal set.
 
-    Credits are compared exactly as stated. A singleton qualifies on its own
-    stated attribution. Returning ``None`` does not count against common
-    membership.
+    Every occurrence must supply at least one nonblank album-artist literal with
+    no blank entry. Order and repetition do not affect the compared set, and
+    values are compared exactly as stated. A singleton qualifies on its own
+    stated credits. Returning ``None`` does not count against common membership.
     """
     occurrences = iter(candidate.characterizations)
     first = next(occurrences, None)
     if first is None:
         return None
 
-    first_credit = first.album_artist_credit.single_stated_value
-    if first_credit is None or any(
-        occurrence.album_artist_credit.single_stated_value != first_credit
+    first_set = _stated_album_artist_credit_set(first.album_artist_credit)
+    if first_set is None or any(
+        _stated_album_artist_credit_set(occurrence.album_artist_credit) != first_set
         for occurrence in occurrences
     ):
         return None
 
-    return AlbumArtistCreditGroupingProposal(
-        candidate=candidate, stated_album_artist_credit=first_credit
+    return AlbumArtistCreditSetGroupingProposal(
+        candidate=candidate, stated_album_artist_credits=first_set
     )
 
 
@@ -105,7 +120,7 @@ class AlbumGroupingProposalResult:
     """
 
     candidate_outcomes: tuple[
-        AlbumArtistCreditGroupingProposal
+        AlbumArtistCreditSetGroupingProposal
         | TrackArtistCreditGroupingProposal
         | AlbumCandidateWithoutProposal,
         ...,
@@ -119,7 +134,7 @@ def propose_album_groupings(
     """Apply the current rules to whole candidates, leaving unplaced evidence alone."""
     return AlbumGroupingProposalResult(
         candidate_outcomes=tuple(
-            propose_grouping_from_uniform_album_artist_credit(candidate)
+            propose_grouping_from_uniform_album_artist_credit_set(candidate)
             or propose_grouping_from_uniform_track_artist_credit(candidate)
             or AlbumCandidateWithoutProposal(candidate)
             for candidate in formation.candidates
