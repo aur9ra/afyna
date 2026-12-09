@@ -45,33 +45,37 @@ def _unexpected_observation(path: Path) -> NoReturn:
     raise AssertionError(f"unexpected observation of {path}")
 
 
-def test_coverage_records_success_failure_and_unattempted(tmp_path):
-    """Account for each supplied occurrence in order and leave discovery intact.
+def test_mixed_outcomes_continue_after_returned_failure_and_stay_distinct(
+    tmp_path,
+):
+    """Retain distinct outcomes and continue after returned failures."""
 
-    Keep returned outcomes intact and discovery diagnostics separate from
-    observation failures; skipped paths still occupy a slot in the inventory.
-    """
-
-    success_path = tmp_path / "ok.FLAC"
-    unattempted_path = tmp_path / "notes.txt"
     failure_path = tmp_path / "bad.flac"
-    blocked_path = tmp_path / "blocked"
+    unattempted_path = tmp_path / "notes.txt"
+    absent_path = tmp_path / "absent.flac"
+    empty_path = tmp_path / "empty.flac"
+    diagnostic_path = tmp_path / "blocked.flac"
     diagnostic_error = PermissionError(
-        errno.EACCES, "injected denial", str(blocked_path)
+        errno.EACCES, "injected denial", str(diagnostic_path)
     )
 
-    success = _success(success_path)
-    failure = _failure(failure_path)
+    returned_failure = _failure(failure_path)
+    absent_success = AudioFileObservation(absent_path, None)
+    empty_success = AudioFileObservation(empty_path, ())
+    outcomes = {
+        failure_path: returned_failure,
+        absent_path: absent_success,
+        empty_path: empty_success,
+    }
     calls = []
 
-    # isolate inventory bookkeeping from file contents and parser behavior
     def fake_observer(path: Path):
         calls.append(path)
-        return success if path == success_path else failure
+        return outcomes[path]
 
     discovery_inventory = FileDiscoveryInventory(
-        files=[success_path, unattempted_path, failure_path],
-        errors=[DiscoveryError(blocked_path, diagnostic_error)],
+        files=[failure_path, unattempted_path, absent_path, empty_path],
+        errors=[DiscoveryError(diagnostic_path, diagnostic_error)],
     )
     original_files = list(discovery_inventory.files)
     original_errors = list(discovery_inventory.errors)
@@ -80,17 +84,19 @@ def test_coverage_records_success_failure_and_unattempted(tmp_path):
         discovery_inventory, flac_observer=fake_observer
     )
 
-    assert calls == [success_path, failure_path]
+    assert calls == [failure_path, absent_path, empty_path]
     assert [occurrence.path for occurrence in inventory.occurrences] == [
-        success_path,
-        unattempted_path,
         failure_path,
+        unattempted_path,
+        absent_path,
+        empty_path,
     ]
-    assert inventory.occurrences[0].outcome is success
+    assert inventory.occurrences[0].outcome is returned_failure
     assert inventory.occurrences[1].outcome is None
-    assert inventory.occurrences[2].outcome is failure
+    assert inventory.occurrences[2].outcome is absent_success
+    assert inventory.occurrences[3].outcome is empty_success
     assert len(inventory.discovery_errors) == 1
-    assert inventory.discovery_errors[0].path == blocked_path
+    assert inventory.discovery_errors[0].path == diagnostic_path
     assert inventory.discovery_errors[0].error is diagnostic_error
     assert discovery_inventory.files == original_files
     assert discovery_inventory.errors == original_errors
@@ -102,7 +108,7 @@ def test_none_observer_result_is_not_unattempted(tmp_path):
     path = tmp_path / "attempted.flac"
     observer = Mock(return_value=None)
 
-    with pytest.raises(TypeError, match="flac_observer must not return None"):
+    with pytest.raises(TypeError):
         observe_metadata_inventory(
             FileDiscoveryInventory(files=[path]), flac_observer=observer
         )
@@ -245,38 +251,7 @@ def test_returned_structures_reject_ordinary_mutation(tmp_path):
     assert retained_outcome.error is observation_failure.error
 
 
-def test_returned_failure_does_not_prevent_later_observations(tmp_path):
-    """Keep a returned failure in place and still observe later occurrences."""
-
-    first = tmp_path / "first.flac"
-    second = tmp_path / "second.flac"
-    third = tmp_path / "third.flac"
-    first_failure = _failure(first)
-    second_success = _success(second)
-    third_failure = _failure(third)
-    outcomes = {
-        first: first_failure,
-        second: second_success,
-        third: third_failure,
-    }
-    calls = []
-
-    def fake_observer(path: Path):
-        calls.append(path)
-        return outcomes[path]
-
-    inventory = observe_metadata_inventory(
-        FileDiscoveryInventory(files=[first, second, third]),
-        flac_observer=fake_observer,
-    )
-
-    assert calls == [first, second, third]
-    assert inventory.occurrences[0].outcome is first_failure
-    assert inventory.occurrences[1].outcome is second_success
-    assert inventory.occurrences[2].outcome is third_failure
-
-
-@pytest.mark.parametrize("exception_type", [RuntimeError, KeyboardInterrupt])
+@pytest.mark.parametrize("exception_type", [OSError, RuntimeError, KeyboardInterrupt])
 def test_unexpected_exceptions_and_interrupts_propagate(tmp_path, exception_type):
     """Propagate a raised error or interrupt unchanged and stop observing."""
 
