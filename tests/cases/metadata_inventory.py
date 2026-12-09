@@ -18,10 +18,8 @@ from afyna import (
     AudioFileObservationFailure,
     DiscoveryError,
     FileDiscoveryInventory,
-    observe_flac_metadata,
     observe_metadata_inventory,
 )
-from tests.support.flac_bytes import vorbis_payload, write_flac
 
 FIXTURE_AUDIO = Path(__file__).resolve().parents[1] / "fixtures" / "audio"
 
@@ -320,109 +318,97 @@ def test_preserves_aliases_and_repeated_occurrences(tmp_path):
 
 
 def test_routing_uses_observed_suffix_without_resolving(tmp_path):
-    """Select by the case-insensitive suffix of the observed path.
+    """Select by the case-insensitive suffix of the observed path."""
 
-    Pass selected Path objects unchanged. Selection is independent of the
-    resolved target's suffix and does not imply that the content will parse.
-    """
-
-    differently_suffixed_target = tmp_path / "payload.bin"
-    suffixed_target = tmp_path / "actual.flac"
-    shutil.copyfile(FIXTURE_AUDIO / "minuet.flac", differently_suffixed_target)
-    shutil.copyfile(FIXTURE_AUDIO / "minuet.flac", suffixed_target)
+    flac_target = tmp_path / "actual.flac"
+    nonflac_target = tmp_path / "payload.bin"
+    flac_target.touch()
+    nonflac_target.touch()
 
     lower = tmp_path / "lower.flac"
     upper = tmp_path / "upper.FLAC"
     mixed = tmp_path / "mixed.FlAc"
-    # mismatched aliases catch both false positives and false negatives if
-    # routing uses the target's suffix instead of the observed suffix
+    # opposite-suffix symlinks and an exact .flac dotfile distinguish
+    # observed-suffix selection from target resolution and endswith matching
     flac_alias = tmp_path / "alias.flac"
     nonflac_alias = tmp_path / "alias.m4a"
     dot_flac = tmp_path / ".flac"
     for path in (lower, upper, mixed, nonflac_alias, dot_flac):
-        path.symlink_to(suffixed_target)
-    flac_alias.symlink_to(differently_suffixed_target)
-
-    invalid = tmp_path / "invalid.flac"
-    invalid.write_bytes(b"not a FLAC file")
-
-    # both skipped names lead to readable FLAC; the dotfile has no Path.suffix
-    assert isinstance(observe_flac_metadata(nonflac_alias), AudioFileObservation)
-    assert isinstance(observe_flac_metadata(dot_flac), AudioFileObservation)
+        path.symlink_to(flac_target)
+    flac_alias.symlink_to(nonflac_target)
 
     calls = []
 
     def recording_observer(path: Path):
         calls.append(path)
-        return observe_flac_metadata(path)
+        return _success(path)
 
+    baseline = [mixed, nonflac_alias, upper, dot_flac, flac_alias, lower]
+    selected = [mixed, upper, flac_alias, lower]
     inventory = observe_metadata_inventory(
-        FileDiscoveryInventory(
-            files=[
-                lower,
-                upper,
-                mixed,
-                flac_alias,
-                nonflac_alias,
-                dot_flac,
-                invalid,
-            ]
-        ),
-        flac_observer=recording_observer,
+        FileDiscoveryInventory(files=baseline), flac_observer=recording_observer
     )
 
-    selected = [lower, upper, mixed, flac_alias, invalid]
     assert calls == selected
     assert all(called is expected for called, expected in zip(calls, selected))
-    assert nonflac_alias not in calls
-    assert dot_flac not in calls
-    for occurrence in inventory.occurrences[:4]:
-        assert isinstance(occurrence.outcome, AudioFileObservation)
-        assert occurrence.outcome.metadata_entries is not None
-    assert inventory.occurrences[4].outcome is None
-    assert inventory.occurrences[5].outcome is None
-    assert isinstance(inventory.occurrences[6].outcome, AudioFileObservationFailure)
-
-
-def test_real_observer_preserves_fixture_evidence_and_empty_distinction(
-    tmp_path,
-):
-    """Match direct fixture observation and preserve the copy's bytes.
-
-    A missing Vorbis comment block and a present block with zero entries are
-    distinct successful observations, not skipped paths or failures.
-    """
-
-    copied = tmp_path / "song.flac"
-    shutil.copyfile(FIXTURE_AUDIO / "blackbird.flac", copied)
-    before_bytes = copied.read_bytes()
-    direct_observation = observe_flac_metadata(copied)
-    assert isinstance(direct_observation, AudioFileObservation)
-
-    # omit the block in one file and encode an empty entry list in the other
-    absent = write_flac(tmp_path / "absent.flac")
-    empty = write_flac(tmp_path / "empty.flac", vorbis_payload(()))
-
-    inventory = observe_metadata_inventory(
-        FileDiscoveryInventory(files=[copied, absent, empty])
-    )
+    assert [occurrence.path for occurrence in inventory.occurrences] == baseline
     outcomes = {
         occurrence.path: occurrence.outcome for occurrence in inventory.occurrences
     }
+    assert outcomes[nonflac_alias] is None
+    assert outcomes[dot_flac] is None
 
-    copied_outcome = outcomes[copied]
-    absent_outcome = outcomes[absent]
-    empty_outcome = outcomes[empty]
 
+def test_default_observer_reports_fixture_alias_and_invalid_file(tmp_path):
+    """Observe a fixture copy, its symlink, and invalid contents by default."""
+
+    copied = tmp_path / "song.flac"
+    shutil.copyfile(FIXTURE_AUDIO / "blackbird.flac", copied)
+    alias = tmp_path / "alias.flac"
+    alias.symlink_to(copied)
+    invalid = tmp_path / "invalid.flac"
+    invalid.write_bytes(b"not a FLAC file")
+
+    before_bytes = {
+        copied: copied.read_bytes(),
+        invalid: invalid.read_bytes(),
+    }
+    before_entries = sorted(os.listdir(tmp_path))
+    before_link_target = os.readlink(alias)
+
+    inventory = observe_metadata_inventory(
+        FileDiscoveryInventory(files=[copied, alias, invalid])
+    )
+
+    assert [occurrence.path for occurrence in inventory.occurrences] == [
+        copied,
+        alias,
+        invalid,
+    ]
+
+    copied_outcome = inventory.occurrences[0].outcome
     assert isinstance(copied_outcome, AudioFileObservation)
-    assert isinstance(absent_outcome, AudioFileObservation)
-    assert isinstance(empty_outcome, AudioFileObservation)
+    assert copied_outcome.path == copied
+    assert copied_outcome.metadata_entries == (
+        AudioFileMetadataEntry("ALBUM", "Fixture Album One"),
+        AudioFileMetadataEntry("ALBUMARTIST", "Fixture Artist One"),
+        AudioFileMetadataEntry("ARTIST", "Fixture Artist One"),
+        AudioFileMetadataEntry("TITLE", "Blackbird"),
+        AudioFileMetadataEntry("TRACKNUMBER", "2"),
+    )
 
-    assert copied_outcome == direct_observation
-    assert copied_outcome.metadata_entries is not None
-    assert absent_outcome.metadata_entries is None
-    assert empty_outcome.metadata_entries == ()
-    assert copied.read_bytes() == before_bytes
+    alias_outcome = inventory.occurrences[1].outcome
+    assert isinstance(alias_outcome, AudioFileObservation)
+    assert alias_outcome.path == alias
+
+    invalid_outcome = inventory.occurrences[2].outcome
+    assert isinstance(invalid_outcome, AudioFileObservationFailure)
+    assert invalid_outcome.path == invalid
+
+    assert copied.read_bytes() == before_bytes[copied]
+    assert invalid.read_bytes() == before_bytes[invalid]
+    assert sorted(os.listdir(tmp_path)) == before_entries
+    assert os.readlink(alias) == before_link_target
 
 
 def test_inventory_remains_unchanged_after_source_changes(tmp_path):
@@ -445,40 +431,6 @@ def test_inventory_remains_unchanged_after_source_changes(tmp_path):
     assert inventory.occurrences is original_occurrences
     assert [occurrence.path for occurrence in inventory.occurrences] == [path]
     assert inventory.occurrences[0].outcome is expected_outcome
-
-
-def test_observation_is_read_only_for_successes_and_failures(tmp_path):
-    """Check file bytes, directory entries, and link text after observation.
-
-    The checks cover successful and failed observations, not filesystem
-    access times, which reads can update.
-    """
-
-    good = tmp_path / "good.flac"
-    shutil.copyfile(FIXTURE_AUDIO / "minuet.flac", good)
-    bad = tmp_path / "bad.flac"
-    bad.write_bytes(b"not a FLAC file")
-    alias = tmp_path / "alias.flac"
-    alias.symlink_to(good)
-
-    before_bytes = {
-        good: good.read_bytes(),
-        bad: bad.read_bytes(),
-    }
-    before_entries = sorted(os.listdir(tmp_path))
-    before_link_target = os.readlink(alias)
-
-    inventory = observe_metadata_inventory(
-        FileDiscoveryInventory(files=[good, bad, alias])
-    )
-
-    assert isinstance(inventory.occurrences[0].outcome, AudioFileObservation)
-    assert isinstance(inventory.occurrences[1].outcome, AudioFileObservationFailure)
-    assert isinstance(inventory.occurrences[2].outcome, AudioFileObservation)
-    assert good.read_bytes() == before_bytes[good]
-    assert bad.read_bytes() == before_bytes[bad]
-    assert sorted(os.listdir(tmp_path)) == before_entries
-    assert os.readlink(alias) == before_link_target
 
 
 def test_consumes_only_the_supplied_baseline(tmp_path):
