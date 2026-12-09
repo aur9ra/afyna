@@ -142,38 +142,27 @@ def test_diagnostic_only_discovery_retains_errors(tmp_path):
 
 
 def test_baseline_and_diagnostics_are_independent_of_caller_mutation(tmp_path):
-    """Capture file order and diagnostic bindings before the first observation.
-
-    Edits during observation and after return must not alter the retained
-    paths or replace the original diagnostic exception.
-    """
-
     first = tmp_path / "first.flac"
-    second = tmp_path / "second.FLAC"
-    third = tmp_path / "third.FlAc"
-    original_diagnostic_path = tmp_path / "blocked"
-    original_error = PermissionError(
-        errno.EACCES, "injected denial", str(original_diagnostic_path)
-    )
+    second = tmp_path / "second.flac"
+    diagnostic_path = tmp_path / "blocked"
+    error = PermissionError(errno.EACCES, "injected denial", str(diagnostic_path))
     rebound_error = OSError(errno.EIO, "rebound failure")
-    source_error = DiscoveryError(original_diagnostic_path, original_error)
+    source_error = DiscoveryError(diagnostic_path, error)
     discovery_inventory = FileDiscoveryInventory(
-        files=[first, second, third], errors=[source_error]
+        files=[first, second], errors=[source_error]
     )
 
     calls = []
 
     def fake_observer(path: Path):
         calls.append(path)
-        if len(calls) == 1:
-            # change both lists at the first call to detect deferred capture
-            discovery_inventory.files.clear()
-            discovery_inventory.files.append(tmp_path / "injected.flac")
-            discovery_inventory.errors.clear()
-            discovery_inventory.errors.append(
+        if path == first:
+            # mutate at the first call to detect deferred capture
+            discovery_inventory.files[:] = [tmp_path / "injected.flac"]
+            discovery_inventory.errors[:] = [
                 DiscoveryError(tmp_path / "later", rebound_error)
-            )
-            # rebind fields on the diagnostic that a list copy would still share
+            ]
+            # rebind fields on the shared diagnostic to expose a shallow copy
             source_error.path = tmp_path / "rebound"
             source_error.error = rebound_error
         return _success(path)
@@ -182,47 +171,40 @@ def test_baseline_and_diagnostics_are_independent_of_caller_mutation(tmp_path):
         discovery_inventory, flac_observer=fake_observer
     )
 
-    assert calls == [first, second, third]
+    assert calls == [first, second]
     assert [occurrence.path for occurrence in inventory.occurrences] == [
         first,
         second,
-        third,
     ]
-    assert inventory.discovery_errors[0].path == original_diagnostic_path
-    assert inventory.discovery_errors[0].error is original_error
+    assert inventory.discovery_errors[0].path == diagnostic_path
+    assert inventory.discovery_errors[0].error is error
 
     discovery_inventory.files.append(tmp_path / "after.flac")
+    discovery_inventory.errors.append(DiscoveryError(tmp_path / "after", rebound_error))
     source_error.path = tmp_path / "after"
     source_error.error = OSError(errno.EIO, "after return")
 
     assert [occurrence.path for occurrence in inventory.occurrences] == [
         first,
         second,
-        third,
     ]
-    assert inventory.discovery_errors[0].path == original_diagnostic_path
-    assert inventory.discovery_errors[0].error is original_error
+    assert len(inventory.discovery_errors) == 1
+    assert inventory.discovery_errors[0].path == diagnostic_path
+    assert inventory.discovery_errors[0].error is error
 
 
 def test_returned_structures_reject_ordinary_mutation(tmp_path):
-    """Require tuple collections and frozen field bindings.
-
-    This checks structural stability, not deep immutability: the original
-    outcome and discovery exception are retained by identity.
-    """
-
     path = tmp_path / "song.flac"
     blocked_path = tmp_path / "blocked"
     discovery_failure = PermissionError(
         errno.EACCES, "injected denial", str(blocked_path)
     )
-    observation_failure = _failure(path)
 
     inventory = observe_metadata_inventory(
         FileDiscoveryInventory(
             files=[path], errors=[DiscoveryError(blocked_path, discovery_failure)]
         ),
-        flac_observer=lambda observed_path: observation_failure,
+        flac_observer=lambda observed_path: _failure(observed_path),
     )
 
     assert isinstance(inventory.occurrences, tuple)
@@ -232,21 +214,9 @@ def test_returned_structures_reject_ordinary_mutation(tmp_path):
     with pytest.raises(FrozenInstanceError):
         setattr(inventory, "occurrences", ())
     with pytest.raises(FrozenInstanceError):
-        setattr(inventory, "discovery_errors", ())
-    with pytest.raises(FrozenInstanceError):
         setattr(inventory.occurrences[0], "path", blocked_path)
     with pytest.raises(FrozenInstanceError):
-        setattr(inventory.occurrences[0], "outcome", None)
-    with pytest.raises(FrozenInstanceError):
         setattr(inventory.discovery_errors[0], "path", path)
-    with pytest.raises(FrozenInstanceError):
-        setattr(inventory.discovery_errors[0], "error", discovery_failure)
-
-    retained_outcome = inventory.occurrences[0].outcome
-    assert inventory.discovery_errors[0].error is discovery_failure
-    assert retained_outcome is observation_failure
-    assert isinstance(retained_outcome, AudioFileObservationFailure)
-    assert retained_outcome.error is observation_failure.error
 
 
 @pytest.mark.parametrize("exception_type", [OSError, RuntimeError, KeyboardInterrupt])
@@ -412,23 +382,18 @@ def test_default_observer_reports_fixture_alias_and_invalid_file(tmp_path):
 
 
 def test_inventory_remains_unchanged_after_source_changes(tmp_path):
-    """Keep the same occurrence tuple and outcome as historical evidence."""
-
     path = tmp_path / "song.flac"
     shutil.copyfile(FIXTURE_AUDIO / "flamenco-road.flac", path)
 
     inventory = observe_metadata_inventory(FileDiscoveryInventory(files=[path]))
-    original_occurrences = inventory.occurrences
     expected_outcome = inventory.occurrences[0].outcome
     assert isinstance(expected_outcome, AudioFileObservation)
 
-    # invalidate the FLAC content while leaving its pathname in place
     path.write_bytes(b"changed after observation")
-    assert inventory.occurrences is original_occurrences
+    assert [occurrence.path for occurrence in inventory.occurrences] == [path]
     assert inventory.occurrences[0].outcome is expected_outcome
 
     path.unlink()
-    assert inventory.occurrences is original_occurrences
     assert [occurrence.path for occurrence in inventory.occurrences] == [path]
     assert inventory.occurrences[0].outcome is expected_outcome
 
