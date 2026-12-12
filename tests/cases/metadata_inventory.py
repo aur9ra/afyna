@@ -241,9 +241,10 @@ def test_unexpected_exceptions_and_interrupts_propagate(tmp_path, exception_type
     assert calls == [first]
 
 
-def test_preserves_aliases_and_repeated_occurrences(tmp_path):
-    """Keep alias spellings, noncanonical paths, and exact repeats in order."""
+def test_preserves_alias_and_noncanonical_path_spellings(tmp_path):
+    """Keep alias and noncanonical spellings in the observed order."""
 
+    # target/real.flac is shared by two symlinks and a noncanonical .. path
     target_directory = tmp_path / "target"
     target_directory.mkdir()
     target_file = target_directory / "real.flac"
@@ -258,33 +259,56 @@ def test_preserves_aliases_and_repeated_occurrences(tmp_path):
     alias_directory.mkdir()
     noncanonical = alias_directory / ".." / "target" / "real.flac"
 
-    repeated = tmp_path / "repeat.flac"
-    baseline = [alias_a, alias_b, noncanonical, repeated, repeated]
-    # different outcomes for the same pathname expose reuse or deduplication
-    outcomes = [
-        _success(alias_a),
-        _success(alias_b),
-        _success(noncanonical),
-        _success(repeated),
-        _failure(repeated),
-    ]
-    calls = []
+    # nonlexical order distinguishes retention from sorting
+    alias_paths = [noncanonical, alias_a, alias_b]
+    alias_calls = []
+    alias_outcomes = []
 
-    def fake_observer(path: Path):
-        calls.append(path)
-        return outcomes[len(calls) - 1]
+    def alias_observer(path: Path):
+        alias_calls.append(path)
+        outcome = _success(path)
+        alias_outcomes.append(outcome)
+        return outcome
 
-    inventory = observe_metadata_inventory(
-        FileDiscoveryInventory(files=baseline), flac_observer=fake_observer
+    alias_inventory = observe_metadata_inventory(
+        FileDiscoveryInventory(files=list(alias_paths)), flac_observer=alias_observer
     )
 
-    assert os.path.samefile(alias_a, alias_b)
-    assert os.path.samefile(noncanonical, target_file)
-    assert calls == baseline
-    assert [occurrence.path for occurrence in inventory.occurrences] == baseline
-    assert len(inventory.occurrences) == 5
-    for occurrence, outcome in zip(inventory.occurrences, outcomes):
+    assert alias_calls == alias_paths
+    assert [
+        occurrence.path for occurrence in alias_inventory.occurrences
+    ] == alias_paths
+    for occurrence, outcome in zip(
+        alias_inventory.occurrences, alias_outcomes, strict=True
+    ):
         assert occurrence.outcome is outcome
+
+
+def test_preserves_exact_repeated_occurrences(tmp_path):
+    """Observe and retain each occurrence of the same Path object."""
+
+    repeated = tmp_path / "repeat.flac"
+    repeat_paths = [repeated, repeated]
+    repeat_outcomes = [_success(repeated), _failure(repeated)]
+    pending_repeat_outcomes = iter(repeat_outcomes)
+    repeat_calls = []
+
+    def repeat_observer(path: Path):
+        repeat_calls.append(path)
+        return next(pending_repeat_outcomes)
+
+    repeat_inventory = observe_metadata_inventory(
+        FileDiscoveryInventory(files=list(repeat_paths)), flac_observer=repeat_observer
+    )
+
+    assert len(repeat_calls) == len(repeat_paths)
+    assert repeat_calls[0] is repeated
+    assert repeat_calls[1] is repeated
+    assert [occurrence.path for occurrence in repeat_inventory.occurrences] == (
+        repeat_paths
+    )
+    assert repeat_inventory.occurrences[0].outcome is repeat_outcomes[0]
+    assert repeat_inventory.occurrences[1].outcome is repeat_outcomes[1]
 
 
 def test_routing_uses_observed_suffix_without_resolving(tmp_path):
