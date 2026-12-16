@@ -21,14 +21,17 @@ def test_records_are_compact():
 
 def test_nested_hidden_extensionless_sorted_and_nonregular(tmp_path):
     # ignore fifos and symlinks to them without reporting errors
+    # sort whole path strings, not components: "a.txt" < "a/nested"
     (tmp_path / ".hidden-dir").mkdir()
     (tmp_path / "empty").mkdir()
+    (tmp_path / "a").mkdir()
     names = [
         "z.flac",
         ".hidden",
         "README",
         ".hidden-dir/plain",
         "a.txt",
+        "a/nested",
         "4°",
     ]
     for name in names:
@@ -36,23 +39,21 @@ def test_nested_hidden_extensionless_sorted_and_nonregular(tmp_path):
     os.mkfifo(tmp_path / "fifo")
     (tmp_path / "fifo-link").symlink_to("fifo")
     inventory = discover_files(tmp_path)
-    assert inventory.files == sorted((tmp_path / name for name in names), key=str)
+    assert inventory.files == [
+        tmp_path / ".hidden",
+        tmp_path / ".hidden-dir" / "plain",
+        tmp_path / "4°",
+        tmp_path / "README",
+        tmp_path / "a.txt",
+        tmp_path / "a" / "nested",
+        tmp_path / "z.flac",
+    ]
     assert inventory.errors == []
 
 
 def test_empty_source_directory_yields_nothing(tmp_path):
     inventory = discover_files(tmp_path)
     assert inventory.files == []
-    assert inventory.errors == []
-
-
-def test_sort_uses_lexical_pathname_spelling(tmp_path):
-    # sort whole path strings, not individual components: "a.txt" < "a/nested"
-    (tmp_path / "a").mkdir()
-    (tmp_path / "a" / "nested").touch()
-    (tmp_path / "a.txt").touch()
-    inventory = discover_files(tmp_path)
-    assert inventory.files == [tmp_path / "a.txt", tmp_path / "a" / "nested"]
     assert inventory.errors == []
 
 
