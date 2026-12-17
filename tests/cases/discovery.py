@@ -4,6 +4,7 @@
 
 import errno
 import os
+from collections import Counter
 from dataclasses import fields
 from pathlib import Path
 from types import SimpleNamespace
@@ -139,14 +140,18 @@ def test_independent_link_failures_keep_successes(tmp_path):
     # keep files found elsewhere when a symlink cannot be resolved
     (tmp_path / "good").mkdir()
     (tmp_path / "good" / "file").touch()
-    (tmp_path / "dangling").symlink_to("missing")
-    (tmp_path / "loop-a").symlink_to("loop-b")
-    (tmp_path / "loop-b").symlink_to("loop-a")
+    (tmp_path / "dangling").mkdir()
+    (tmp_path / "dangling" / "link").symlink_to("missing")
+    (tmp_path / "loop").mkdir()
+    (tmp_path / "loop" / "link").symlink_to("peer")
+    (tmp_path / "loop" / "peer").symlink_to("link")
     inventory = discover_files(tmp_path)
     assert inventory.files == [tmp_path / "good" / "file"]
-    assert {item.path.name: item.error.errno for item in inventory.errors} == {
-        "dangling": errno.ENOENT, "loop-a": errno.ELOOP, "loop-b": errno.ELOOP,
-    }
+    assert Counter((item.path, item.error.errno) for item in inventory.errors) == Counter({
+        (tmp_path / "dangling" / "link", errno.ENOENT): 1,
+        (tmp_path / "loop" / "link", errno.ELOOP): 1,
+        (tmp_path / "loop" / "peer", errno.ELOOP): 1,
+    })
 
 
 @pytest.mark.parametrize("operation", ["stat", "scandir"])
