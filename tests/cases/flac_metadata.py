@@ -127,9 +127,9 @@ def test_preserves_spelling_order_duplicates_conflicts_and_whitespace(tmp_path):
         [
             b"title=First",
             b"ALBUM=Same",
+            b"EMPTY=",
             b"ALBUM=Different",
             b"ALBUM=Same",
-            b"EMPTY=",
             _entry("ARTIST", "Björk"),
             b" TITLE =  padded value  ",
         ]
@@ -140,9 +140,9 @@ def test_preserves_spelling_order_duplicates_conflicts_and_whitespace(tmp_path):
     assert result.metadata_entries == (
         AudioFileMetadataEntry("title", "First"),
         AudioFileMetadataEntry("ALBUM", "Same"),
+        AudioFileMetadataEntry("EMPTY", ""),
         AudioFileMetadataEntry("ALBUM", "Different"),
         AudioFileMetadataEntry("ALBUM", "Same"),
-        AudioFileMetadataEntry("EMPTY", ""),
         AudioFileMetadataEntry("ARTIST", "Björk"),
         AudioFileMetadataEntry(" TITLE ", "  padded value  "),
     )
