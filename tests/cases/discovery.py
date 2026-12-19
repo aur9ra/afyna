@@ -58,6 +58,23 @@ def test_empty_source_directory_yields_nothing(tmp_path):
     assert inventory.errors == []
 
 
+def test_discovery_preserves_source_tree(tmp_path):
+    # check persistent changes only; transient effects need a separate probe
+    source = tmp_path / "source"
+    nested = source / "nested"
+    nested.mkdir(parents=True)
+    (source / "track.flac").write_bytes(b"original track contents\n")
+    link = nested / "linked-track.flac"
+    link.symlink_to("../track.flac")
+
+    discover_files(source)
+
+    assert sorted(entry.name for entry in source.iterdir()) == ["nested", "track.flac"]
+    assert sorted(entry.name for entry in nested.iterdir()) == ["linked-track.flac"]
+    assert (source / "track.flac").read_bytes() == b"original track contents\n"
+    assert os.readlink(link) == "../track.flac"
+
+
 @pytest.mark.parametrize("relative_root", [Path("."), Path("source")])
 def test_relative_roots_are_rejected(relative_root, monkeypatch):
     def unexpected_filesystem_access(*args, **kwargs):
