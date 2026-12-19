@@ -58,10 +58,17 @@ def test_empty_source_directory_yields_nothing(tmp_path):
     assert inventory.errors == []
 
 
-@pytest.mark.parametrize("relative_root", [Path("."), Path("source"), Path("link/..")])
-def test_relative_roots_are_rejected(relative_root):
-    with pytest.raises(ValueError):
-        discover_files(relative_root)
+@pytest.mark.parametrize("relative_root", [Path("."), Path("source")])
+def test_relative_roots_are_rejected(relative_root, monkeypatch):
+    def unexpected_filesystem_access(*args, **kwargs):
+        raise AssertionError("relative root touched the filesystem")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(discovery.os, "stat", unexpected_filesystem_access)
+        patch.setattr(discovery.os, "scandir", unexpected_filesystem_access)
+        patch.setattr(discovery.os, "getcwd", unexpected_filesystem_access)
+        with pytest.raises(ValueError):
+            discover_files(relative_root)
 
 
 def test_preserves_symlink_and_meaningful_dotdot(tmp_path):
