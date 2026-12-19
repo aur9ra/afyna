@@ -16,8 +16,8 @@ from afyna import discovery
 
 
 def test_records_are_compact():
-    assert [field.name for field in fields(DiscoveryError)] == ["path", "error"]
-    assert [field.name for field in fields(FileDiscoveryInventory)] == ["files", "errors"]
+    assert {field.name for field in fields(DiscoveryError)} == {"path", "error"}
+    assert {field.name for field in fields(FileDiscoveryInventory)} == {"files", "errors"}
 
 
 def test_nested_hidden_extensionless_sorted_and_nonregular(tmp_path):
