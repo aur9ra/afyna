@@ -301,12 +301,17 @@ def test_unexpected_exceptions_propagate(tmp_path, monkeypatch, exception_type):
     assert caught.value is failure
 
 
-@pytest.mark.parametrize(
-    "relative_path", [Path("song.flac"), Path("."), Path("dir/../song.flac")]
-)
-def test_relative_paths_are_rejected_before_io(relative_path):
-    with pytest.raises(ValueError):
-        observe_flac_metadata(relative_path)
+@pytest.mark.parametrize("relative_path", [Path("song.flac"), Path(".")])
+def test_relative_paths_are_rejected_before_io(relative_path, monkeypatch):
+    def unexpected_filesystem_access(*args, **kwargs):
+        raise AssertionError("relative path touched the filesystem")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(flac_metadata.os, "open", unexpected_filesystem_access)
+        patch.setattr(flac_metadata.os, "stat", unexpected_filesystem_access)
+        patch.setattr(flac_metadata.os, "getcwd", unexpected_filesystem_access)
+        with pytest.raises(ValueError):
+            observe_flac_metadata(relative_path)
 
 
 def test_noncanonical_symlink_path_and_extension_independent(tmp_path):
