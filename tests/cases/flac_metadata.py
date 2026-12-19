@@ -264,11 +264,15 @@ def test_filesystem_error_instance_is_preserved(tmp_path, monkeypatch):
     monkeypatch.setattr(flac_metadata.os, "open", fail_target)
     result = observe_flac_metadata(target)
     assert isinstance(result, AudioFileObservationFailure)
+    assert result.path == target
     assert result.error is failure
 
 
 def test_mutagen_error_instance_is_preserved(tmp_path, monkeypatch):
-    path = write_flac(tmp_path / "any.flac")
+    directory = tmp_path / "nested"
+    directory.mkdir()
+    write_flac(directory / "any.flac")
+    supplied_path = directory / ".." / "nested" / "any.flac"
     failure = MutagenError("injected parser failure")
 
     class FailingFLAC:
@@ -276,8 +280,9 @@ def test_mutagen_error_instance_is_preserved(tmp_path, monkeypatch):
             raise failure
 
     monkeypatch.setattr(flac_metadata, "_StrictFLAC", FailingFLAC)
-    result = observe_flac_metadata(path)
+    result = observe_flac_metadata(supplied_path)
     assert isinstance(result, AudioFileObservationFailure)
+    assert result.path == supplied_path
     assert result.error is failure
 
 
@@ -352,6 +357,7 @@ def test_symlink_to_fifo_is_rejected_without_waiting(tmp_path):
     link.symlink_to(fifo)
     result = _observe_with_timeout(link)
     assert isinstance(result, AudioFileObservationFailure)
+    assert result.path == link
     assert isinstance(result.error, OSError)
     assert result.error.errno == errno.EINVAL
 
