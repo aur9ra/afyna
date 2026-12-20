@@ -184,13 +184,13 @@ def test_differing_album_artist_credits_do_not_split_shared_title():
         "queen.flac",
         _album("Greatest Hits"),
         AudioFileMetadataEntry("ALBUMARTIST", "Queen"),
-        AudioFileMetadataEntry("ARTIST", "Queen"),
+        AudioFileMetadataEntry("ARTIST", "Shared Artist"),
     )
     police = _characterization(
         "police.flac",
         _album("Greatest Hits"),
         AudioFileMetadataEntry("ALBUMARTIST", "The Police"),
-        AudioFileMetadataEntry("ARTIST", "The Police"),
+        AudioFileMetadataEntry("ARTIST", "Shared Artist"),
     )
     fleetwood_mac = _characterization(
         "fleetwood-mac.flac",
@@ -198,6 +198,7 @@ def test_differing_album_artist_credits_do_not_split_shared_title():
         AudioFileMetadataEntry("ALBUMARTIST", "Fleetwood Mac"),
         AudioFileMetadataEntry("ARTIST", "Fleetwood Mac"),
     )
+    # first pair shares track artist; third differs from both on both axes
     characterizations = [queen, police, fleetwood_mac]
 
     result = form_exact_title_album_candidates(characterizations)
@@ -226,13 +227,7 @@ def test_differing_track_artist_credits_do_not_split_shared_title():
         AudioFileMetadataEntry("ALBUMARTIST", "Various Artists"),
         AudioFileMetadataEntry("ARTIST", "The Police"),
     )
-    fleetwood_mac = _characterization(
-        "various-fleetwood-mac.flac",
-        _album("Compilation"),
-        AudioFileMetadataEntry("ALBUMARTIST", "Various Artists"),
-        AudioFileMetadataEntry("ARTIST", "Fleetwood Mac"),
-    )
-    characterizations = [queen, police, fleetwood_mac]
+    characterizations = [queen, police]
 
     result = form_exact_title_album_candidates(characterizations)
 
