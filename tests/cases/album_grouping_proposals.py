@@ -261,6 +261,11 @@ def test_track_artist_comparison_is_literal_even_for_the_same_path():
 
     assert propose_grouping_from_uniform_track_artist_credit(candidate) is None
 
+    case_variant = _characterization("same.flac", track_artist_values=("artist",))
+    case_candidate = ExactTitleAlbumCandidate("Album", (first, case_variant))
+
+    assert propose_grouping_from_uniform_track_artist_credit(case_candidate) is None
+
 
 @pytest.mark.parametrize(
     ("first_album_artist_values", "second_album_artist_values"),
@@ -269,8 +274,15 @@ def test_track_artist_comparison_is_literal_even_for_the_same_path():
         ((), ("Artist",)),
         ((), ("", "Artist")),
         ((), ("Artist", "Other")),
+        (("Artist", "Other"), ()),
     ],
-    ids=["uniform", "partial-same-literal", "mixed-blank-nonblank", "conflicting"],
+    ids=[
+        "uniform",
+        "partial-same-literal",
+        "mixed-blank-nonblank",
+        "conflicting",
+        "first-conflicting",
+    ],
 )
 def test_nonblank_album_artist_evidence_vetoes_a_track_artist_proposal(
     first_album_artist_values: tuple[str, ...],
