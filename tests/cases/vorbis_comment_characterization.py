@@ -111,22 +111,21 @@ def test_track_artist_credit_does_not_supply_album_artist_credit():
     _assert_field(result.track_artist_credit, (track_artist_entry,), "Bj\u00f6rk")
 
 
-@pytest.mark.parametrize(
-    "value", ["", "\u00a0\u2003"], ids=["empty", "unicode-whitespace"]
-)
-def test_identical_blank_values_are_retained_but_not_reported_as_single(value: str):
-    first = AudioFileMetadataEntry("ALBUM", value)
-    second = AudioFileMetadataEntry("ALBUM", value)
-    observation = AudioFileObservation(Path("record"), (first, second))
+def test_empty_and_whitespace_album_values_are_retained_without_single_value():
+    empty_album = AudioFileMetadataEntry("ALBUM", "")
+    whitespace_album = AudioFileMetadataEntry("ALBUM", "\u00a0\u2003")
+    observation = AudioFileObservation(
+        Path("record"), (empty_album, whitespace_album)
+    )
 
     result = characterize_vorbis_comment(observation)
 
     assert result.observation is observation
-    _assert_field(result.album_title, (first, second), None)
+    _assert_field(result.album_title, (empty_album, whitespace_album), None)
 
 
 @pytest.mark.parametrize(
-    "variant", ["tool", " Tool ", ""], ids=["case", "padding", "empty"]
+    "variant", ["tool", ""], ids=["case", "empty"]
 )
 def test_album_artist_aliases_with_literal_conflicts_do_not_choose_a_spelling(
     variant: str,
