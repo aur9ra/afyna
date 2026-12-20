@@ -328,5 +328,10 @@ def test_same_path_occurrences_remain_distinct():
         "First",
         "Second",
     ]
-    assert result.candidates[0].characterizations == (first, repeated_first)
-    assert result.candidates[1].characterizations == (second,)
+    first_candidate = result.candidates[0]
+    second_candidate = result.candidates[1]
+    assert len(first_candidate.characterizations) == 2
+    assert first_candidate.characterizations[0] is first
+    assert first_candidate.characterizations[1] is repeated_first
+    assert len(second_candidate.characterizations) == 1
+    assert second_candidate.characterizations[0] is second
