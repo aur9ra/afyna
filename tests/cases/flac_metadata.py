@@ -201,7 +201,7 @@ def test_repair_and_decoding_failures(tmp_path, payload, exception_type):
 
 @pytest.mark.parametrize(
     "raw_entry",
-    [b"~=value", b"=value", b"\x01=value"],
+    [b"=value", b"\x01=value"],
 )
 def test_omitted_field_names_are_failures(tmp_path, raw_entry):
     path = write_flac(tmp_path / "omitted.flac", vorbis_payload([raw_entry]))
@@ -214,6 +214,7 @@ def test_unsupported_tilde_name_reports_incomplete_without_malformed_claim(tmp_p
     path = write_flac(tmp_path / "tilde.flac", vorbis_payload([b"~=value"]))
     result = observe_flac_metadata(path)
     assert isinstance(result, AudioFileObservationFailure)
+    assert isinstance(result.error, _IncompleteObservationError)
     message = str(result.error).lower()
     assert "malformed" not in message
     assert "representable" in message or "unsupported" in message
