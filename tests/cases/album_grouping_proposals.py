@@ -379,20 +379,26 @@ def test_formation_consumer_preserves_positions_for_value_equal_candidates():
 
 def test_formation_consumer_passes_through_unplaced_with_repetitions():
     credited = _characterization("credited.flac", album_artist_values=("Artist",))
-    untitled = _characterization(
+    first = _characterization(
         "untitled.flac", title="", album_artist_values=("Artist",)
     )
-    other_untitled = _characterization(
+    other = _characterization(
         "other.flac", title="\t", track_artist_values=("Track Artist",)
+    )
+    equal_first = _characterization(
+        "untitled.flac", title="", album_artist_values=("Artist",)
     )
     formation = ExactTitleAlbumCandidateFormationResult(
         (ExactTitleAlbumCandidate("Album", (credited,)),),
-        (untitled, other_untitled, untitled),
+        (first, other, equal_first, first),
     )
 
     result = propose_album_groupings(formation)
 
-    assert result.unplaced is formation.unplaced
+    for actual, expected in zip(
+        result.unplaced, (first, other, equal_first, first), strict=True
+    ):
+        assert actual is expected
 
 
 def test_all_unplaced_formation_has_no_candidate_outcomes():
@@ -404,4 +410,5 @@ def test_all_unplaced_formation_has_no_candidate_outcomes():
     result = propose_album_groupings(formation)
 
     assert result.candidate_outcomes == ()
-    assert result.unplaced is formation.unplaced
+    (unplaced,) = result.unplaced
+    assert unplaced is untitled
