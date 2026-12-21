@@ -356,6 +356,27 @@ def test_formation_consumer_preserves_candidate_order_and_identity():
     assert album_outcome.stated_album_artist_credits == frozenset({"Album Artist"})
 
 
+def test_formation_consumer_preserves_positions_for_value_equal_candidates():
+    occurrences = (
+        _characterization("track.flac", track_artist_values=("Track Artist",)),
+    )
+    candidate = ExactTitleAlbumCandidate("Album", occurrences)
+    equal_candidate = ExactTitleAlbumCandidate("Album", occurrences)
+    formation = ExactTitleAlbumCandidateFormationResult(
+        (candidate, candidate, equal_candidate, candidate), ()
+    )
+
+    result = propose_album_groupings(formation)
+
+    for outcome, expected_candidate in zip(
+        result.candidate_outcomes,
+        (candidate, candidate, equal_candidate, candidate),
+        strict=True,
+    ):
+        assert isinstance(outcome, TrackArtistCreditGroupingProposal)
+        assert outcome.candidate is expected_candidate
+
+
 def test_formation_consumer_passes_through_unplaced_with_repetitions():
     credited = _characterization("credited.flac", album_artist_values=("Artist",))
     untitled = _characterization(
