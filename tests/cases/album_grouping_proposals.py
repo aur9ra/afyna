@@ -82,16 +82,21 @@ def test_case_distinct_title_candidates_qualify_independently():
     lower = _characterization(
         "lower.flac", album_artist_values=("Artist",), title="album"
     )
-    result = form_exact_title_album_candidates((upper, lower))
-    upper_candidate, lower_candidate = result.candidates
+    formation = form_exact_title_album_candidates((upper, lower))
+    upper_candidate, lower_candidate = formation.candidates
 
     assert upper_candidate.album_title == "ALBUM"
     assert lower_candidate.album_title == "album"
-    for candidate in (upper_candidate, lower_candidate):
-        proposal = propose_grouping_from_uniform_album_artist_credit_set(candidate)
-        assert proposal is not None
-        assert proposal.candidate is candidate
-        assert proposal.stated_album_artist_credits == frozenset({"Artist"})
+
+    result = propose_album_groupings(formation)
+
+    for outcome, expected_candidate in zip(
+        result.candidate_outcomes,
+        (upper_candidate, lower_candidate),
+        strict=True,
+    ):
+        assert isinstance(outcome, AlbumArtistCreditSetGroupingProposal)
+        assert outcome.candidate is expected_candidate
 
 
 def test_singleton_with_two_album_artist_field_aliases_qualifies():
