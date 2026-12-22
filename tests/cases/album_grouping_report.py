@@ -17,6 +17,7 @@ from afyna import (
     AudioFileObservation,
     ExactTitleAlbumCandidate,
     TrackArtistCreditGroupingProposal,
+    album_grouping_report,
     form_exact_title_album_candidates,
     propose_album_groupings,
 )
@@ -70,6 +71,16 @@ def _result():
         form_exact_title_album_candidates(
             (first, track, unresolved, untitled, second, first)
         )
+    )
+
+
+def _report_for(characterizations, *, extended=False, color=False):
+    return format_album_grouping_report(
+        propose_album_groupings(
+            form_exact_title_album_candidates(tuple(characterizations))
+        ),
+        extended=extended,
+        color=color,
     )
 
 
@@ -128,9 +139,16 @@ def test_supplied_order_and_repeated_positions(extended):
     rows = [line for line in text.splitlines() if line.startswith(("+ ", "? "))][:-1]
     proposed_row = "+ Zeta (2)" if extended else "+ Artist — Zeta (2)"
     assert rows == [proposed_row, proposed_row, "? Alpha (1)", "? Alpha (1)"]
-    assert "\nUnresolved\n? Alpha (1)\n? Alpha (1)" in text
     if extended:
+        block = (
+            "? Alpha (1)\n"
+            "  Album artist: absent (1)\n"
+            "  Track artist: absent (1)"
+        )
+        assert f"\nUnresolved\n{block}\n\n{block}" in text
         assert text.count("  Album artist: Artist") == 2
+    else:
+        assert "\nUnresolved\n? Alpha (1)\n? Alpha (1)" in text
 
 
 @pytest.mark.parametrize("extended", [False, True])
@@ -386,6 +404,194 @@ def test_unsafe_title_and_both_credit_paths_cannot_forge_rows_or_style(extended)
     assert re.sub(r"\x1b\[(?:32|33|2|0)m", "", colored) == text
     assert "\x1b[32m+\x1b[0m" in colored
     assert "\x1b[33m?\x1b[0m" in colored
+
+
+def test_extended_unresolved_artist_evidence_uses_real_aggregation():
+    occurrences = [
+        _characterization("first.flac", "Collaboration", ("A",), ("A", "B")),
+        *[
+            _characterization(
+                f"paired-{index}.flac", "Collaboration", ("A", "B"), ("A", "B")
+            )
+            for index in range(8)
+        ],
+        *[
+            _characterization(
+                f"padded-{index}.flac",
+                "Collaboration",
+                ("A", "B", ""),
+                ("A", "B"),
+            )
+            for index in range(2)
+        ],
+        *[
+            _characterization(
+                f"single-{index}.flac", "Collaboration", ("A",), ("A", "B")
+            )
+            for index in range(2)
+        ],
+        _characterization("absent.flac", "Collaboration", (), ("A", "B")),
+    ]
+
+    text = _report_for(occurrences, extended=True)
+
+    assert (
+        "Unresolved\n"
+        "? Collaboration (14)\n"
+        "  Album artist: [A, B] (8), A (3), [A, B; blank] (2), absent (1)\n"
+        "  Track artist: [A, B] (14)"
+    ) in text
+    compact = _report_for(occurrences)
+    assert "? Collaboration (14)" in compact
+    assert "Album artist:" not in compact
+    assert "Track artist:" not in compact
+
+
+def test_extended_unresolved_evidence_orders_by_frequency_and_first_observed_ties():
+    occurrences = (
+        _characterization("one.flac", "Tied", ("B",), ("T2",)),
+        _characterization("two.flac", "Tied", ("A",), ("T1",)),
+        _characterization("three.flac", "Tied", ("A",), ("T1",)),
+        _characterization("four.flac", "Tied", ("B",), ("T2",)),
+        _characterization("five.flac", "Tied", ("C",), ("T1",)),
+    )
+
+    text = _report_for(occurrences, extended=True)
+
+    assert (
+        "  Album artist: B (2), A (2), C (1)\n"
+        "  Track artist: T1 (3), T2 (2)"
+    ) in text
+
+
+def test_extended_unresolved_evidence_literals_are_escaped_only_when_needed():
+    occurrences = [
+        _characterization("1.flac", "Literal", ("absent",), ("blank",)),
+        _characterization("2.flac", "Literal", ("blank only",), ("blank only",)),
+        _characterization("3.flac", "Literal", ("Alpha, Beta",), ("Trailing,",)),
+        _characterization("4.flac", "Literal", ("[A]",), ("A; blank",)),
+        _characterization("5.flac", "Literal", ("Artist (12)",), ("Artist (Live)",)),
+        _characterization("6.flac", "Literal", ("10,000 Maniacs",), ("Band — Live",)),
+        _characterization("7.flac", "Literal", ("Zeta", "Alpha"), ("Beta", "A", "a")),
+        _characterization("8.flac", "Literal", ("Solo", "   "), ("",)),
+        _characterization("9.flac", "Literal", ("",), ("Solo", "  ")),
+        _characterization("10.flac", "Literal", ("Artist (٢)",), ("Final",)),
+    ]
+
+    text = _report_for(occurrences, extended=True)
+
+    assert (
+        '  Album artist: "absent" (1), "blank only" (1), "Alpha, Beta" (1), '
+        '"[A]" (1), "Artist (12)" (1), 10,000 Maniacs (1), [Alpha, Zeta] (1), '
+        '[Solo; blank] (1), blank only (1), "Artist (٢)" (1)'
+    ) in text
+    assert (
+        '  Track artist: "blank" (1), "blank only" (1), "Trailing," (1), '
+        '"A; blank" (1), Artist (Live) (1), Band — Live (1), '
+        "[A, Beta, a] (1), blank only (1), [Solo; blank] (1), Final (1)"
+    ) in text
+
+
+def test_extended_unresolved_evidence_styles_only_structure_and_counts():
+    result = propose_album_groupings(
+        form_exact_title_album_candidates(
+            (
+                _characterization("1.flac", "Style", track_artists=("",)),
+                _characterization("2.flac", "Style", track_artists=("blank",)),
+                _characterization("3.flac", "Style", track_artists=("blank only",)),
+                _characterization("4.flac", "Style", track_artists=("Solo", "  ")),
+                _characterization("5.flac", "Style", track_artists=("A", "B")),
+            )
+        )
+    )
+
+    plain = format_album_grouping_report(result, extended=True)
+    colored = format_album_grouping_report(result, extended=True, color=True)
+
+    assert re.sub(r"\x1b\[(?:32|33|2|0)m", "", colored) == plain
+    assert "  Album artist: absent (5)" in plain
+    assert (
+        "  \x1b[2mAlbum artist:\x1b[0m "
+        "\x1b[2mabsent\x1b[0m\x1b[2m (5)\x1b[0m"
+    ) in colored
+    assert (
+        "  \x1b[2mTrack artist:\x1b[0m "
+        "\x1b[2mblank only\x1b[0m\x1b[2m (1)\x1b[0m, "
+        '"blank"\x1b[2m (1)\x1b[0m, '
+        '"blank only"\x1b[2m (1)\x1b[0m, '
+        "[Solo\x1b[2m; blank\x1b[0m]\x1b[2m (1)\x1b[0m, "
+        "[A, B]\x1b[2m (1)\x1b[0m"
+    ) in colored
+    for line in colored.splitlines():
+        if line.startswith("  "):
+            assert set(re.findall(r"\x1b\[([0-9;]+)m", line)) <= {"2", "0"}
+
+
+def test_extended_unresolved_evidence_escapes_unsafe_literals():
+    unsafe_credit = 'A"\x1b[31m\nB\\'
+    occurrences = (
+        _characterization("1.flac", "Unsafe", (unsafe_credit,), ("ok",)),
+        _characterization("2.flac", "Unsafe", ("Other",), ("ok",)),
+    )
+
+    text = _report_for(occurrences, extended=True)
+
+    assert (
+        r'  Album artist: "A\"\x1b[31m\nB\\" (1), Other (1)' in text
+    )
+    assert "  Track artist: ok (2)" in text
+    assert all(character == "\n" or character.isprintable() for character in text)
+    colored = _report_for(occurrences, extended=True, color=True)
+    assert re.sub(r"\x1b\[(?:32|33|2|0)m", "", colored) == text
+
+
+def test_evidence_is_summarized_only_for_extended_unresolved_outcomes(monkeypatch):
+    proposed = AlbumArtistCreditSetGroupingProposal(
+        _candidate("Proposed", album_artists=("Artist",)), frozenset({"Artist"})
+    )
+    track_proposed = TrackArtistCreditGroupingProposal(
+        _candidate("Track Proposed"), "Track Artist"
+    )
+    empty = AlbumCandidateWithoutProposal(ExactTitleAlbumCandidate("Empty", ()))
+    unresolved = AlbumCandidateWithoutProposal(
+        _candidate("Needs Evidence", 2, album_artists=("Eligible Artist",))
+    )
+    result = AlbumGroupingProposalResult(
+        (proposed, track_proposed, unresolved, empty, unresolved), ()
+    )
+    calls = []
+    original = album_grouping_report.summarize_album_candidate_artist_evidence
+
+    def record(candidate):
+        calls.append(candidate)
+        return original(candidate)
+
+    monkeypatch.setattr(
+        album_grouping_report, "summarize_album_candidate_artist_evidence", record
+    )
+
+    compact = format_album_grouping_report(result)
+    assert calls == []
+    assert "  Album artist:" not in compact
+    text = format_album_grouping_report(result, extended=True)
+
+    expected_calls = (empty.candidate, unresolved.candidate, unresolved.candidate)
+    assert len(calls) == len(expected_calls) and all(
+        actual is expected
+        for actual, expected in zip(calls, expected_calls, strict=True)
+    )
+    assert (
+        "Unresolved\n"
+        "? Empty (0)\n"
+        "\n"
+        "? Needs Evidence (2)\n"
+        "  Album artist: Eligible Artist (2)\n"
+        "  Track artist: absent (2)\n"
+        "\n"
+        "? Needs Evidence (2)\n"
+        "  Album artist: Eligible Artist (2)\n"
+        "  Track artist: absent (2)"
+    ) in text
 
 
 def test_report_does_not_emit_output():

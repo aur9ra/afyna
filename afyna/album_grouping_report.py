@@ -2,8 +2,14 @@
 
 """Album grouping reports for the terminal."""
 
+import re
 import unicodedata
 
+from .album_candidate_artist_evidence import (
+    AlbumCandidateArtistEvidence,
+    ArtistCreditEvidenceCount,
+    summarize_album_candidate_artist_evidence,
+)
 from .album_grouping_proposals import (
     AlbumArtistCreditSetGroupingProposal,
     AlbumCandidateWithoutProposal,
@@ -16,6 +22,7 @@ def _literal(
     value: str,
     *,
     quote_comma: bool = False,
+    quote_evidence: bool = False,
     protect_dash_delimiter: bool = False,
     preceded_by_dash_delimiter: bool = False,
     followed_by_dash_delimiter: bool = False,
@@ -37,6 +44,16 @@ def _literal(
         or any(character in value for character in ("\\", '"'))
         or (protect_dash_delimiter and " — " in value)
         or (quote_comma and (", " in value or value.endswith(",")))
+        or (
+            quote_evidence
+            and (
+                value in {"absent", "blank", "blank only"}
+                or ", " in value
+                or value.endswith(",")
+                or any(character in value for character in "[];")
+                or re.search(r"\(\d+\)", value) is not None
+            )
+        )
         or (preceded_by_dash_delimiter and value.startswith("— "))
         or (followed_by_dash_delimiter and value.endswith(" —"))
         or not all(natural_characters)
@@ -91,6 +108,45 @@ def _proposal_credit_key(
     return credits, outcome.candidate.album_title.casefold()
 
 
+def _evidence_pattern(pattern: ArtistCreditEvidenceCount, *, color: bool) -> str:
+    credits = sorted(pattern.nonblank_credits)
+    if not credits:
+        body = _style(
+            "blank only" if pattern.has_blank_entry else "absent", "2", color
+        )
+    else:
+        rendered_credits = ", ".join(
+            _literal(credit, quote_evidence=True) for credit in credits
+        )
+        if pattern.has_blank_entry:
+            body = f"[{rendered_credits}{_style('; blank', '2', color)}]"
+        elif len(credits) > 1:
+            body = f"[{rendered_credits}]"
+        else:
+            body = rendered_credits
+    return body + _style(f" ({pattern.occurrence_count})", "2", color)
+
+
+def _evidence_patterns(
+    patterns: tuple[ArtistCreditEvidenceCount, ...], *, color: bool
+) -> str:
+    ordered = sorted(patterns, key=lambda pattern: -pattern.occurrence_count)
+    return ", ".join(_evidence_pattern(pattern, color=color) for pattern in ordered)
+
+
+def _evidence_lines(evidence: AlbumCandidateArtistEvidence, *, color: bool) -> list[str]:
+    return [
+        "  "
+        + _style("Album artist:", "2", color)
+        + " "
+        + _evidence_patterns(evidence.album_artist, color=color),
+        "  "
+        + _style("Track artist:", "2", color)
+        + " "
+        + _evidence_patterns(evidence.track_artist, color=color),
+    ]
+
+
 def _candidate_row(
     outcome: AlbumArtistCreditSetGroupingProposal
     | TrackArtistCreditGroupingProposal
@@ -108,7 +164,13 @@ def _candidate_row(
     )
     count = _style(f" ({len(outcome.candidate.characterizations)})", "2", color)
     if is_unresolved:
-        return [f"{_style('?', '33', color)} {title}{count}"]
+        heading = f"{_style('?', '33', color)} {title}{count}"
+        if not extended:
+            return [heading]
+        evidence = summarize_album_candidate_artist_evidence(outcome.candidate)
+        if not outcome.candidate.characterizations:
+            return [heading]
+        return [heading, *_evidence_lines(evidence, color=color)]
     if isinstance(outcome, AlbumArtistCreditSetGroupingProposal):
         credits = sorted(outcome.stated_album_artist_credits)
         label = "Album artist" if len(credits) == 1 else "Album artist credits"
@@ -170,7 +232,9 @@ def _candidate_rows(
         lines.append("")
     if unresolved:
         lines.append("Unresolved")
-        for outcome in unresolved:
+        for index, outcome in enumerate(unresolved):
+            if extended and index:
+                lines.append("")
             lines.extend(_candidate_row(outcome, extended=extended, color=color))
     if proposals or unresolved:
         lines.append("")
