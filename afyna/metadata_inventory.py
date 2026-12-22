@@ -43,6 +43,14 @@ class MetadataObservationInventory:
     discovery_errors: tuple[DiscoveryDiagnostic, ...]
 
 
+@dataclass(frozen=True)
+class MetadataInventoryProgress:
+    """Completed and total occurrence counts for the captured baseline."""
+
+    processed_occurrences: int
+    total_occurrences: int
+
+
 def _has_flac_suffix(path: Path) -> bool:
     return path.suffix.lower() == ".flac"
 
@@ -53,6 +61,7 @@ def observe_metadata_inventory(
     flac_observer: Callable[
         [Path], AudioFileObservation | AudioFileObservationFailure
     ] = observe_flac_metadata,
+    on_progress: Callable[[MetadataInventoryProgress], None] | None = None,
 ) -> MetadataObservationInventory:
     """Observe FLAC metadata over an independently captured discovery baseline.
 
@@ -61,6 +70,12 @@ def observe_metadata_inventory(
 
     Retain returned successes and failures unchanged. Reject None observer
     results. Raised exceptions propagate.
+
+    If supplied, on_progress runs synchronously after baseline capture with
+    zero completed, then after each retained occurrence, including returned
+    failures and unattempted paths. The total stays fixed. Callback returns
+    are ignored; exceptions and interruptions propagate and stop processing.
+    The final count precedes construction and return of the inventory.
     """
 
     baseline_paths = tuple(discovery_inventory.files)
@@ -68,6 +83,10 @@ def observe_metadata_inventory(
         DiscoveryDiagnostic(path=error.path, error=error.error)
         for error in discovery_inventory.errors
     )
+
+    total_occurrences = len(baseline_paths)
+    if on_progress is not None:
+        on_progress(MetadataInventoryProgress(0, total_occurrences))
 
     occurrences = []
     for path in baseline_paths:
@@ -77,6 +96,8 @@ def observe_metadata_inventory(
             if outcome is None:
                 raise TypeError("flac_observer must not return None")
         occurrences.append(MetadataObservationOccurrence(path=path, outcome=outcome))
+        if on_progress is not None:
+            on_progress(MetadataInventoryProgress(len(occurrences), total_occurrences))
 
     return MetadataObservationInventory(
         occurrences=tuple(occurrences),

@@ -25,6 +25,7 @@ from .audio.observation import (
 from .discovery import DiscoveryError, FileDiscoveryInventory, discover_files
 from .metadata_inventory import (
     DiscoveryDiagnostic,
+    MetadataInventoryProgress,
     MetadataObservationInventory,
     MetadataObservationOccurrence,
     observe_metadata_inventory,
@@ -42,6 +43,7 @@ __all__ = [
     "ExactTitleAlbumCandidate",
     "ExactTitleAlbumCandidateFormationResult",
     "FileDiscoveryInventory",
+    "MetadataInventoryProgress",
     "MetadataObservationInventory",
     "MetadataObservationOccurrence",
     "TrackArtistCreditGroupingProposal",

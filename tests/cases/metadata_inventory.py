@@ -172,11 +172,13 @@ def test_baseline_and_diagnostics_are_independent_of_caller_mutation(tmp_path):
     )
 
     assert calls == [first, second]
+    assert calls[0] is first
+    assert calls[1] is second
     assert [occurrence.path for occurrence in inventory.occurrences] == [
         first,
         second,
     ]
-    assert inventory.discovery_errors[0].path == diagnostic_path
+    assert inventory.discovery_errors[0].path is diagnostic_path
     assert inventory.discovery_errors[0].error is error
 
     discovery_inventory.files.append(tmp_path / "after.flac")
@@ -189,7 +191,7 @@ def test_baseline_and_diagnostics_are_independent_of_caller_mutation(tmp_path):
         second,
     ]
     assert len(inventory.discovery_errors) == 1
-    assert inventory.discovery_errors[0].path == diagnostic_path
+    assert inventory.discovery_errors[0].path is diagnostic_path
     assert inventory.discovery_errors[0].error is error
 
 
