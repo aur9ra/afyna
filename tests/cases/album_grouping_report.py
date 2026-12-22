@@ -1,0 +1,396 @@
+# SPDX-License-Identifier: MPL-2.0
+
+"""Presentation of grouping proposals as deterministic text."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+import re
+
+import pytest
+
+from afyna import (
+    AlbumArtistCreditSetGroupingProposal,
+    AlbumCandidateWithoutProposal,
+    AlbumGroupingProposalResult,
+    AudioFileMetadataEntry,
+    AudioFileObservation,
+    ExactTitleAlbumCandidate,
+    TrackArtistCreditGroupingProposal,
+    form_exact_title_album_candidates,
+    propose_album_groupings,
+)
+from afyna.album_grouping_report import format_album_grouping_report
+from afyna.audio.metadata_formats.vorbis_comment.characterization import (
+    characterize_vorbis_comment,
+)
+
+
+def _characterization(path, title, album_artists=(), track_artists=()):
+    entries = [AudioFileMetadataEntry("ALBUM", title)]
+    entries.extend(
+        AudioFileMetadataEntry("ALBUMARTIST", value) for value in album_artists
+    )
+    entries.extend(AudioFileMetadataEntry("ARTIST", value) for value in track_artists)
+    return characterize_vorbis_comment(AudioFileObservation(Path(path), tuple(entries)))
+
+
+def _candidate(title, occurrences=1, album_artists=()):
+    return ExactTitleAlbumCandidate(
+        title,
+        tuple(
+            _characterization(f"{index}.flac", title, album_artists)
+            for index in range(occurrences)
+        ),
+    )
+
+
+def _album_proposal(title, credits):
+    return AlbumArtistCreditSetGroupingProposal(_candidate(title), frozenset(credits))
+
+
+def _track_proposal(title, credit):
+    return TrackArtistCreditGroupingProposal(_candidate(title), credit)
+
+
+def _unresolved(title):
+    return AlbumCandidateWithoutProposal(_candidate(title))
+
+
+def _result():
+    first = _characterization("first.flac", "Set Album", ("Beta", "Alpha"))
+    second = _characterization("second.flac", "Set Album", ("Alpha", "Beta"))
+    track = _characterization(
+        "track.flac", "Track Album", track_artists=("Track Literal",)
+    )
+    unresolved = _characterization("unresolved.flac", "Unresolved Album")
+    untitled = _characterization("untitled.flac", "")
+    # The same occurrence is deliberately supplied twice, not a unique file count.
+    return propose_album_groupings(
+        form_exact_title_album_candidates(
+            (first, track, unresolved, untitled, second, first)
+        )
+    )
+
+
+@pytest.mark.parametrize("extended", [False, True])
+@pytest.mark.parametrize("color", [False, True])
+def test_accounting_and_candidate_credit_association(extended, color):
+    rendered = format_album_grouping_report(_result(), extended=extended, color=color)
+    text = re.sub(r"\x1b\[(?:32|33|2|0)m", "", rendered)
+    assert "3 candidates - 2 proposed, 1 unresolved" in text
+    assert "6 files considered - 1 ungrouped" in text
+    assert "1 file without a clear album title." in text
+    assert "+ Proposed, ? Unresolved" in text
+    assert "Groups are suggestions and may be incomplete." in text
+    assert "\nUnresolved\n? Unresolved Album (1)" in text
+    if extended:
+        assert "+ Set Album (3)\n  Album artist credits: Alpha, Beta" in text
+        assert "+ Track Album (1)\n  Track artist: Track Literal" in text
+        assert "? Unresolved Album (1)" in text
+    else:
+        assert "+ Alpha, Beta — Set Album (3)" in text
+        assert "+ Track Literal — Track Album (1)" in text
+        assert "? Unresolved Album (1)" in text
+        assert "Album artist" not in text and "Track artist:" not in text
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_supplied_track_outcome_is_not_reinterpreted(extended):
+    # The evidence would produce an album-artist proposal if rules were rerun.
+    candidate = _candidate("Mismatched Album", album_artists=("Eligible Album Artist",))
+    result = AlbumGroupingProposalResult(
+        (TrackArtistCreditGroupingProposal(candidate, "Supplied Track Literal"),), ()
+    )
+    text = format_album_grouping_report(result, extended=extended)
+    assert "Eligible Album Artist" not in text
+    assert (
+        "+ Mismatched Album (1)\n  Track artist: Supplied Track Literal"
+        if extended
+        else "+ Supplied Track Literal — Mismatched Album (1)"
+    ) in text
+    assert "Album artist:" not in text
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_supplied_order_and_repeated_positions(extended):
+    proposal = AlbumArtistCreditSetGroupingProposal(
+        _candidate("Zeta", 2), frozenset({"Artist"})
+    )
+    unresolved = AlbumCandidateWithoutProposal(_candidate("Alpha"))
+    result = AlbumGroupingProposalResult(
+        (proposal, unresolved, proposal, unresolved), ()
+    )
+    text = format_album_grouping_report(result, extended=extended)
+    assert "4 candidates - 2 proposed, 2 unresolved" in text
+    assert "6 files considered - 0 ungrouped" in text
+    assert "without a clear album title" not in text
+    rows = [line for line in text.splitlines() if line.startswith(("+ ", "? "))][:-1]
+    proposed_row = "+ Zeta (2)" if extended else "+ Artist — Zeta (2)"
+    assert rows == [proposed_row, proposed_row, "? Alpha (1)", "? Alpha (1)"]
+    assert "\nUnresolved\n? Alpha (1)\n? Alpha (1)" in text
+    if extended:
+        assert text.count("  Album artist: Artist") == 2
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_proposal_and_unresolved_ordering_is_explicit(extended):
+    result = AlbumGroupingProposalResult(
+        (
+            _track_proposal("Track Beta", "Beta"),
+            _album_proposal("Zeta Second", ("Alpha", "Zeta")),
+            _album_proposal("Duplicate Fold", ("A", "a")),
+            _unresolved("Zeta"),
+            _album_proposal("album beta", ("Beta",)),
+            _track_proposal("Same", "Same Credit"),
+            _unresolved("alpha"),
+            _album_proposal("Beta Second", ("Alpha", "Beta")),
+            _album_proposal("Single Fold", ("A",)),
+            _album_proposal("same", ("Same Credit",)),
+            _unresolved("Alpha"),
+            _unresolved("Beta"),
+        ),
+        (),
+    )
+
+    text = format_album_grouping_report(result, extended=extended)
+    rows = [line for line in text.splitlines() if line.startswith(("+ ", "? "))][:-1]
+    if extended:
+        assert rows == [
+            "+ Single Fold (1)",
+            "+ Duplicate Fold (1)",
+            "+ Beta Second (1)",
+            "+ Zeta Second (1)",
+            "+ album beta (1)",
+            "+ Track Beta (1)",
+            "+ Same (1)",
+            "+ same (1)",
+            "? alpha (1)",
+            "? Alpha (1)",
+            "? Beta (1)",
+            "? Zeta (1)",
+        ]
+
+    else:
+        assert rows == [
+            "+ A — Single Fold (1)",
+            "+ A, a — Duplicate Fold (1)",
+            "+ Alpha, Beta — Beta Second (1)",
+            "+ Alpha, Zeta — Zeta Second (1)",
+            "+ Beta — album beta (1)",
+            "+ Beta — Track Beta (1)",
+            "+ Same Credit — Same (1)",
+            "+ Same Credit — same (1)",
+            "? alpha (1)",
+            "? Alpha (1)",
+            "? Beta (1)",
+            "? Zeta (1)",
+        ]
+
+    assert "\n\nUnresolved\n? alpha (1)" in text
+
+
+@pytest.mark.parametrize("count", [0, 3])
+def test_empty_and_unplaced_only_results(count):
+    unplaced = _characterization("untitled.flac", "")
+    text = format_album_grouping_report(
+        AlbumGroupingProposalResult((), (unplaced,) * count)
+    )
+    assert "0 candidates - 0 proposed, 0 unresolved" in text
+    assert f"{count} files considered - {count} ungrouped" in text
+    assert ("3 files without a clear album title." in text) == (count == 3)
+    assert "+ Proposed, ? Unresolved" in text
+    assert "\nUnresolved\n" not in text
+
+
+def test_singular_summary_counts():
+    result = AlbumGroupingProposalResult(
+        (AlbumCandidateWithoutProposal(_candidate("Album")),), ()
+    )
+    text = format_album_grouping_report(result)
+    assert "1 candidate - 0 proposed, 1 unresolved" in text
+    assert "1 file considered - 0 ungrouped" in text
+
+
+def test_literal_boundaries_and_deterministic_credit_order():
+    result = AlbumGroupingProposalResult(
+        (
+            AlbumArtistCreditSetGroupingProposal(
+                _candidate("Title — Part"), frozenset({"Zeta", "Alpha, Beta", "Alpha"})
+            ),
+        ),
+        (),
+    )
+    assert (
+        '+ Alpha, "Alpha, Beta", Zeta — "Title — Part" (1)'
+        in format_album_grouping_report(result)
+    )
+    assert (
+        '  Album artist credits: Alpha, "Alpha, Beta", Zeta'
+        in format_album_grouping_report(result, extended=True)
+    )
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_comma_title_is_unquoted_while_credit_list_comma_is_quoted(extended):
+    result = AlbumGroupingProposalResult(
+        (_album_proposal("10,000 Days", ("Alpha, Beta", "Gamma")),), ()
+    )
+    text = format_album_grouping_report(result, extended=extended)
+    if extended:
+        assert "+ 10,000 Days (1)" in text
+        assert '  Album artist credits: "Alpha, Beta", Gamma' in text
+    else:
+        assert '+ "Alpha, Beta", Gamma — 10,000 Days (1)' in text
+    assert '"10,000 Days"' not in text
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_dash_delimiter_quoting_follows_display_context(extended):
+    result = AlbumGroupingProposalResult(
+        (
+            _album_proposal("Example — Live", ("Band — Live",)),
+            _album_proposal("Another — Album", ("A — B", "C")),
+            _unresolved("Unresolved — Title"),
+        ),
+        (),
+    )
+    text = format_album_grouping_report(result, extended=extended)
+    if extended:
+        assert "+ Example — Live (1)\n  Album artist: Band — Live" in text
+        assert "+ Another — Album (1)\n  Album artist credits: A — B, C" in text
+    else:
+        assert '+ "Band — Live" — "Example — Live" (1)' in text
+        assert '+ "A — B", C — "Another — Album" (1)' in text
+    assert "? Unresolved — Title (1)" in text
+    assert '"Unresolved — Title"' not in text
+
+
+def test_numeric_comma_in_compact_credit_is_not_quoted():
+    result = AlbumGroupingProposalResult(
+        (
+            _track_proposal("Numeric", "10,000 Days"),
+            _track_proposal("Listlike", "Alpha, Beta"),
+        ),
+        (),
+    )
+    text = format_album_grouping_report(result)
+    assert "+ 10,000 Days — Numeric (1)" in text
+    assert '+ "Alpha, Beta" — Listlike (1)' in text
+
+
+def test_single_credit_comma_quoting_depends_on_display_context():
+    result = AlbumGroupingProposalResult(
+        (
+            _album_proposal("Album", ("Alpha, Beta",)),
+            _track_proposal("Track", "One, Two"),
+        ),
+        (),
+    )
+    compact = format_album_grouping_report(result)
+    assert '+ "Alpha, Beta" — Album (1)' in compact
+    assert '+ "One, Two" — Track (1)' in compact
+    extended = format_album_grouping_report(result, extended=True)
+    assert "+ Album (1)\n  Album artist: Alpha, Beta" in extended
+    assert "+ Track (1)\n  Track artist: One, Two" in extended
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_internal_typographic_spaces_render_naturally(extended):
+    title = "American Idiot (20th\u00a0Anniversary Deluxe Edition)"
+    credit = "Green\u00a0Day"
+    result = AlbumGroupingProposalResult((_album_proposal(title, (credit,)),), ())
+    text = format_album_grouping_report(result, extended=extended)
+    if extended:
+        assert f"+ {title} (1)" in text
+        assert f"  Album artist: {credit}" in text
+    else:
+        assert f"+ {credit} — {title} (1)" in text
+    assert '"' not in text
+    assert "\\xa0" not in text
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_surrounding_typographic_space_is_bounded(extended):
+    result = AlbumGroupingProposalResult(
+        (_track_proposal("\u00a0Boundary\u00a0", "Artist"),), ()
+    )
+    text = format_album_grouping_report(result, extended=extended)
+    assert r'"\xa0Boundary\xa0"' in text
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_compact_dash_delimiter_collision_is_distinguishable(extended):
+    result = AlbumGroupingProposalResult(
+        (
+            _track_proposal("B", "A —"),
+            _track_proposal("— B", "A"),
+        ),
+        (),
+    )
+    text = format_album_grouping_report(result, extended=extended)
+    if extended:
+        assert "+ B (1)\n  Track artist: A —" in text
+        assert "+ — B (1)\n  Track artist: A" in text
+    else:
+        assert '+ "A —" — B (1)' in text
+        assert '+ A — "— B" (1)' in text
+    rows = [line for line in text.splitlines() if line.startswith("+ ")][:-1]
+    assert len(rows) == len(set(rows)) == 2
+
+
+def test_unicode_whitespace_and_long_literals_are_preserved():
+    title = "  " + "x" * 300 + "  "
+    credit = "Cafe\u0301 東京"
+    result = AlbumGroupingProposalResult(
+        (TrackArtistCreditGroupingProposal(_candidate(title), credit),), ()
+    )
+    assert f'+ {credit} — "{title}" (1)' in format_album_grouping_report(result)
+
+
+def test_newline_and_literal_backslash_n_are_distinct():
+    result = AlbumGroupingProposalResult(
+        tuple(
+            AlbumCandidateWithoutProposal(_candidate(title))
+            for title in ("Line\nBreak", "Line\\nBreak")
+        ),
+        (),
+    )
+    text = format_album_grouping_report(result)
+    assert r'? "Line\nBreak" (1)' in text
+    assert r'? "Line\\nBreak" (1)' in text
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_unsafe_title_and_both_credit_paths_cannot_forge_rows_or_style(extended):
+    title = 'Fake"\x1b[31m\n? Forged\r\x00\u202e\u2028\\'
+    album_credit = 'Album\n? Forged\x1b[31m"\\'
+    track_credit = "Track\r? Forged\x00\u202e\u2028"
+    result = AlbumGroupingProposalResult(
+        (
+            AlbumCandidateWithoutProposal(_candidate(title)),
+            AlbumArtistCreditSetGroupingProposal(
+                _candidate("Album"), frozenset({album_credit})
+            ),
+            TrackArtistCreditGroupingProposal(_candidate("Track"), track_credit),
+        ),
+        (),
+    )
+    text = format_album_grouping_report(result, extended=extended)
+    assert r"Fake\"\x1b[31m\n? Forged\r\x00\u202e\u2028\\" in text
+    assert r"Album\n? Forged\x1b[31m\"\\" in text
+    assert r"Track\r? Forged\x00\u202e\u2028" in text
+    assert all(character == "\n" or character.isprintable() for character in text)
+    colored = format_album_grouping_report(result, extended=extended, color=True)
+    # Only the formatter's three known styling sequences may be stripped.
+    assert re.sub(r"\x1b\[(?:32|33|2|0)m", "", colored) == text
+    assert "\x1b[32m+\x1b[0m" in colored
+    assert "\x1b[33m?\x1b[0m" in colored
+
+
+def test_report_does_not_emit_output():
+    output, errors = StringIO(), StringIO()
+    with redirect_stdout(output), redirect_stderr(errors):
+        text = format_album_grouping_report(_result())
+    assert output.getvalue() == errors.getvalue() == ""
+    assert "+ Alpha, Beta — Set Album (3)" in text
