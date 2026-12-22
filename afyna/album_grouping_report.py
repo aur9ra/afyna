@@ -18,16 +18,29 @@ from .album_grouping_proposals import (
 )
 
 
-def _literal(
-    value: str,
-    *,
-    quote_comma: bool = False,
-    quote_evidence: bool = False,
-    protect_dash_delimiter: bool = False,
-    preceded_by_dash_delimiter: bool = False,
-    followed_by_dash_delimiter: bool = False,
-) -> str:
-    """Quote and escape metadata when needed for display."""
+_EVIDENCE_STRUCTURAL_LITERALS = frozenset({"absent", "blank", "blank only"})
+_EVIDENCE_COUNT = re.compile(r"\(\d+\)")
+
+
+def _has_comma_list_collision(value: str) -> bool:
+    return ", " in value or value.endswith(",")
+
+
+def _contains_dash_delimiter(value: str) -> bool:
+    return " — " in value
+
+
+def _has_evidence_collision(value: str) -> bool:
+    return (
+        value in _EVIDENCE_STRUCTURAL_LITERALS
+        or _has_comma_list_collision(value)
+        or any(character in value for character in "[];")
+        or _EVIDENCE_COUNT.search(value) is not None
+    )
+
+
+def _literal(value: str, *, quote: bool = False) -> str:
+    """Quote and escape metadata when unsafe or required by display context."""
     leading_whitespace_end = len(value) - len(value.lstrip())
     trailing_whitespace_start = len(value.rstrip())
     natural_characters = [
@@ -38,39 +51,45 @@ def _literal(
         )
         for index, character in enumerate(value)
     ]
-    if (
-        not value
+    needs_quotes = (
+        quote
+        or not value
         or value != value.strip()
         or any(character in value for character in ("\\", '"'))
-        or (protect_dash_delimiter and " — " in value)
-        or (quote_comma and (", " in value or value.endswith(",")))
-        or (
-            quote_evidence
-            and (
-                value in {"absent", "blank", "blank only"}
-                or ", " in value
-                or value.endswith(",")
-                or any(character in value for character in "[];")
-                or re.search(r"\(\d+\)", value) is not None
-            )
-        )
-        or (preceded_by_dash_delimiter and value.startswith("— "))
-        or (followed_by_dash_delimiter and value.endswith(" —"))
         or not all(natural_characters)
-    ):
-        # repr chooses its own quote style; force double quotes for stable boundaries
-        escaped = []
-        for index, character in enumerate(value):
-            if character == '"':
-                escaped.append('\\"')
-            elif character == "\\":
-                escaped.append("\\\\")
-            elif natural_characters[index]:
-                escaped.append(character)
-            else:
-                escaped.append(ascii(character)[1:-1])
-        return '"' + "".join(escaped) + '"'
-    return value
+    )
+    if not needs_quotes:
+        return value
+    # repr chooses its own quote style; force double quotes for stable boundaries
+    escaped = []
+    for index, character in enumerate(value):
+        if character == '"':
+            escaped.append('\\"')
+        elif character == "\\":
+            escaped.append("\\\\")
+        elif natural_characters[index]:
+            escaped.append(character)
+        else:
+            escaped.append(ascii(character)[1:-1])
+    return '"' + "".join(escaped) + '"'
+
+
+def _evidence_credit(value: str) -> str:
+    return _literal(value, quote=_has_evidence_collision(value))
+
+
+def _compact_proposal_title(value: str) -> str:
+    quote = _contains_dash_delimiter(value) or value.startswith("— ")
+    return _literal(value, quote=quote)
+
+
+def _compact_credit(value: str, *, last: bool) -> str:
+    quote = (
+        _has_comma_list_collision(value)
+        or _contains_dash_delimiter(value)
+        or (last and value.endswith(" —"))
+    )
+    return _literal(value, quote=quote)
 
 
 def _style(text: str, code: str, color: bool) -> str:
@@ -115,9 +134,7 @@ def _evidence_pattern(pattern: ArtistCreditEvidenceCount, *, color: bool) -> str
             "blank only" if pattern.has_blank_entry else "absent", "2", color
         )
     else:
-        rendered_credits = ", ".join(
-            _literal(credit, quote_evidence=True) for credit in credits
-        )
+        rendered_credits = ", ".join(_evidence_credit(credit) for credit in credits)
         if pattern.has_blank_entry:
             body = f"[{rendered_credits}{_style('; blank', '2', color)}]"
         elif len(credits) > 1:
@@ -135,76 +152,68 @@ def _evidence_patterns(
 
 
 def _evidence_lines(evidence: AlbumCandidateArtistEvidence, *, color: bool) -> list[str]:
+    fields = (
+        ("Album artist:", evidence.album_artist),
+        ("Track artist:", evidence.track_artist),
+    )
     return [
-        "  "
-        + _style("Album artist:", "2", color)
-        + " "
-        + _evidence_patterns(evidence.album_artist, color=color),
-        "  "
-        + _style("Track artist:", "2", color)
-        + " "
-        + _evidence_patterns(evidence.track_artist, color=color),
+        f"  {_style(label, '2', color)} {_evidence_patterns(patterns, color=color)}"
+        for label, patterns in fields
     ]
 
 
-def _candidate_row(
-    outcome: AlbumArtistCreditSetGroupingProposal
-    | TrackArtistCreditGroupingProposal
-    | AlbumCandidateWithoutProposal,
+def _unresolved_rows(
+    outcome: AlbumCandidateWithoutProposal, *, extended: bool, color: bool
+) -> list[str]:
+    title = _literal(outcome.candidate.album_title)
+    count = _style(f" ({len(outcome.candidate.characterizations)})", "2", color)
+    heading = f"{_style('?', '33', color)} {title}{count}"
+    if not extended:
+        return [heading]
+    evidence = summarize_album_candidate_artist_evidence(outcome.candidate)
+    if not outcome.candidate.characterizations:
+        return [heading]
+    return [heading, *_evidence_lines(evidence, color=color)]
+
+
+def _proposal_label_and_credits(
+    outcome: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
+) -> tuple[str, tuple[str, ...]]:
+    if isinstance(outcome, AlbumArtistCreditSetGroupingProposal):
+        credits = tuple(sorted(outcome.stated_album_artist_credits))
+        label = "Album artist" if len(credits) == 1 else "Album artist credits"
+        return label, credits
+    return "Track artist", (outcome.stated_track_artist_credit,)
+
+
+def _proposal_rows(
+    outcome: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
     *,
     extended: bool,
     color: bool,
 ) -> list[str]:
-    is_unresolved = isinstance(outcome, AlbumCandidateWithoutProposal)
-    compact_proposal = not extended and not is_unresolved
-    title = _literal(
-        outcome.candidate.album_title,
-        protect_dash_delimiter=compact_proposal,
-        preceded_by_dash_delimiter=compact_proposal,
-    )
+    label, credits = _proposal_label_and_credits(outcome)
     count = _style(f" ({len(outcome.candidate.characterizations)})", "2", color)
-    if is_unresolved:
-        heading = f"{_style('?', '33', color)} {title}{count}"
-        if not extended:
-            return [heading]
-        evidence = summarize_album_candidate_artist_evidence(outcome.candidate)
-        if not outcome.candidate.characterizations:
-            return [heading]
-        return [heading, *_evidence_lines(evidence, color=color)]
-    if isinstance(outcome, AlbumArtistCreditSetGroupingProposal):
-        credits = sorted(outcome.stated_album_artist_credits)
-        label = "Album artist" if len(credits) == 1 else "Album artist credits"
-        if extended:
-            credit = ", ".join(
-                _literal(item, quote_comma=len(credits) > 1) for item in credits
-            )
-        else:
-            credit = ", ".join(
-                _literal(
-                    item,
-                    quote_comma=True,
-                    protect_dash_delimiter=True,
-                    followed_by_dash_delimiter=index == len(credits) - 1,
-                )
-                for index, item in enumerate(credits)
-            )
-    else:
-        label = "Track artist"
-        if extended:
-            credit = _literal(outcome.stated_track_artist_credit)
-        else:
-            credit = _literal(
-                outcome.stated_track_artist_credit,
-                quote_comma=True,
-                protect_dash_delimiter=True,
-                followed_by_dash_delimiter=True,
-            )
     marker = _style("+", "32", color)
     if extended:
+        title = _literal(outcome.candidate.album_title)
+        protect_comma = len(credits) > 1
+        credit = ", ".join(
+            _literal(
+                value,
+                quote=protect_comma and _has_comma_list_collision(value),
+            )
+            for value in credits
+        )
         return [
             f"{marker} {title}{count}",
             f"  {_style(label + ':', '2', color)} {credit}",
         ]
+    title = _compact_proposal_title(outcome.candidate.album_title)
+    credit = ", ".join(
+        _compact_credit(value, last=index == len(credits) - 1)
+        for index, value in enumerate(credits)
+    )
     return [f"{marker} {credit} — {title}{count}"]
 
 
@@ -227,7 +236,7 @@ def _candidate_rows(
     for index, outcome in enumerate(proposals):
         if extended and index:
             lines.append("")
-        lines.extend(_candidate_row(outcome, extended=extended, color=color))
+        lines.extend(_proposal_rows(outcome, extended=extended, color=color))
     if proposals and unresolved:
         lines.append("")
     if unresolved:
@@ -235,7 +244,7 @@ def _candidate_rows(
         for index, outcome in enumerate(unresolved):
             if extended and index:
                 lines.append("")
-            lines.extend(_candidate_row(outcome, extended=extended, color=color))
+            lines.extend(_unresolved_rows(outcome, extended=extended, color=color))
     if proposals or unresolved:
         lines.append("")
     return lines
