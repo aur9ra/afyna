@@ -37,8 +37,20 @@ Imports preserve file contents byte-for-byte.
 
 ## 🪉 status 🪉
 
-afyna is in early development, and is currently not in a usable state. The behavior described above
-is afyna's intended direction.
+afyna is in early development. Read-only inspection is currently available:
+
+```sh
+afyna inspect SOURCE_DIRECTORY
+```
+
+Inspection currently supports FLAC metadata. Use `-e` `--extended` for a more detailed report:
+
+```sh
+afyna inspect --extended SOURCE_DIRECTORY
+```
+
+Interactive selection and importing are not yet available. The behavior described above is
+afyna's intended direction.
 
 ## 🪉 licensing 🪉
 

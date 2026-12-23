@@ -16,6 +16,9 @@ dependencies = [
 [project.optional-dependencies]
 test = ["pytest>=8"]
 
+[project.scripts]
+afyna = "afyna.cli:main"
+
 [tool.setuptools.packages.find]
 include = ["afyna", "afyna.*"]
 
