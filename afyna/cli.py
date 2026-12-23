@@ -1,12 +1,55 @@
 # SPDX-License-Identifier: MPL-2.0
 
-"""Format captured inspection coverage and diagnostics without emitting them."""
+"""Interpret inspection arguments and format captured coverage and diagnostics.
 
+Formatted reports are returned without being emitted.
+"""
+
+import argparse
 import unicodedata
+from collections.abc import Sequence
 from pathlib import Path
 
 from .audio.observation import AudioFileObservationFailure
 from .metadata_inventory import MetadataObservationInventory
+
+
+def _parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    """Interpret command arguments and anchor the source path."""
+    parser = argparse.ArgumentParser(prog="afyna", allow_abbrev=False)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    inspect_parser = subparsers.add_parser(
+        "inspect", allow_abbrev=False, help="Inspect a source directory"
+    )
+    report_mode = inspect_parser.add_mutually_exclusive_group()
+    report_mode.add_argument(
+        "-c",
+        "--compact",
+        dest="report_mode",
+        action="store_const",
+        const="compact",
+        help="Show inspection report in a compact format",
+    )
+    report_mode.add_argument(
+        "-e",
+        "--extended",
+        dest="report_mode",
+        action="store_const",
+        const="extended",
+        help="Show inspection report in an extended format",
+    )
+    inspect_parser.set_defaults(report_mode="compact")
+    inspect_parser.add_argument("source", metavar="SOURCE_DIRECTORY")
+
+    namespace = parser.parse_args(argv)
+    raw_source: str = namespace.source
+    if not raw_source:
+        inspect_parser.error("source directory must not be empty")
+    source = Path(raw_source)
+    if not source.is_absolute():
+        source = Path.cwd() / source
+    namespace.source = source
+    return namespace
 
 
 def _protect_literal(value: str) -> str:
@@ -65,7 +108,9 @@ def _format_diagnostic(path: Path, error: Exception) -> str:
             explanation += f": {_protect_literal(message)}"
         lines.append(f"    {explanation}")
     if isinstance(error, OSError) and error.filename2 is not None:
-        lines.append(f"    Second error filename: {_protect_literal(str(error.filename2))}")
+        lines.append(
+            f"    Second error filename: {_protect_literal(str(error.filename2))}"
+        )
     return "\n".join(lines)
 
 
