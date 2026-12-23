@@ -229,9 +229,7 @@ def _format_inspection_stderr(
     for index, (heading, diagnostics) in enumerate(sections):
         if index:
             diagnostic_lines.append("")
-        diagnostic_lines.extend(
-            (_style(heading, "1;91", color), _style("│", "91", color))
-        )
+        diagnostic_lines.append(_style(heading, "1;91", color))
         for diagnostic in diagnostics:
             diagnostic_lines.extend(diagnostic.split("\n"))
     return _InspectionStderr(

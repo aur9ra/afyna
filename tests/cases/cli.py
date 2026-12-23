@@ -90,7 +90,6 @@ def test_metadata_failure_alone_shows_its_count_and_diagnostic():
     assert report.diagnostics == (
         f"{rule}\n"
         "Metadata failures\n"
-        "│\n"
         '│ Björk/It\'s "Oh So Quiet".flac\n'
         '│   ValueError: Invalid "álbum" comment'
     )
@@ -110,7 +109,7 @@ def test_discovery_error_alone_does_not_add_a_discovered_occurrence():
     )
     rule = "─" * len("Files discovered: 0   Metadata observed: 0")
     assert report.diagnostics == (
-        f"{rule}\nDiscovery errors\n│\n│ blocked\n│   PermissionError: access denied"
+        f"{rule}\nDiscovery errors\n│ blocked\n│   PermissionError: access denied"
     )
 
 
@@ -166,7 +165,6 @@ def test_mixed_coverage_preserves_order_multiplicity_and_dense_layout():
     assert report.diagnostics == _diagnostic_block(
         rule,
         "Discovery errors",
-        "│",
         "│ z-blocked",
         "│   Permission denied (errno 13)",
         "│ a-file",
@@ -175,7 +173,6 @@ def test_mixed_coverage_preserves_order_multiplicity_and_dense_layout():
         "│   Permission denied (errno 13)",
         "",
         "Metadata failures",
-        "│",
         "│ z.flac",
         "│   cannot read metadata for /music/z.flac (errno 5)",
         "│ a.flac",
@@ -383,7 +380,7 @@ def test_every_rule_uses_longest_unstyled_coverage_line_width():
         "Files discovered: 15   Metadata observed: 0", supplementary
     )
     assert plain.diagnostics is not None
-    assert plain.diagnostics.startswith(f"{rule}\nDiscovery errors\n│\n")
+    assert plain.diagnostics.startswith(f"{rule}\nDiscovery errors\n│ blocked-0\n")
     assert colored.coverage.split("\n")[0] == f"\x1b[2m{rule}\x1b[0m"
     assert colored.diagnostics is not None
     assert colored.diagnostics.split("\n")[0] == f"\x1b[2m{rule}\x1b[0m"
@@ -492,10 +489,12 @@ def test_colored_spans_apply_after_protection_and_strip_to_plain_output():
     assert "\nFiles discovered: 1   Metadata observed: 0\n" in colored.coverage
     assert "\x1b[1m" not in colored.coverage
     assert (
-        "\x1b[1;91mDiscovery errors\x1b[0m\n\x1b[91m│\x1b[0m\n" in colored.diagnostics
+        "\x1b[1;91mDiscovery errors\x1b[0m\n\x1b[91m│\x1b[0m disc.flac\n"
+        in colored.diagnostics
     )
     assert (
-        "\x1b[1;91mMetadata failures\x1b[0m\n\x1b[91m│\x1b[0m\n" in colored.diagnostics
+        "\x1b[1;91mMetadata failures\x1b[0m\n\x1b[91m│\x1b[0m disc.flac\n"
+        in colored.diagnostics
     )
     assert (
         "\x1b[91m│\x1b[0m disc.flac\n"

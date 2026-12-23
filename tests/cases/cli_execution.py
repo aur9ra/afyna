@@ -87,7 +87,7 @@ def test_real_mixed_source_emits_coverage_and_compact_grouping(tmp_path, capsys)
     assert captured.err.startswith("─")
     assert "Files discovered: 4   Metadata observed: 2" in captured.err
     assert "Metadata failures: 1   Not attempted: 1" in captured.err
-    assert "\nMetadata failures\n│\n│ bad.flac\n" in captured.err
+    assert "\nMetadata failures\n│ bad.flac\n" in captured.err
     assert captured.out.startswith("Album grouping\n")
     assert "1 candidate - 1 proposed, 0 unresolved" in captured.out
     assert "2 files considered - 0 ungrouped" in captured.out
@@ -111,7 +111,7 @@ def test_partial_discovery_retains_work_emits_both_and_returns_one(tmp_path, cap
     assert status == 1
     assert "Files discovered: 1   Metadata observed: 1" in captured.err
     assert "Discovery errors: 1" in captured.err
-    assert "\nDiscovery errors\n│\n│ broken.flac\n" in captured.err
+    assert "\nDiscovery errors\n│ broken.flac\n" in captured.err
     assert "No such file or directory (errno 2)" in captured.err
     assert "1 candidate - 1 proposed, 0 unresolved" in captured.out
     assert "1 file considered - 0 ungrouped" in captured.out
@@ -153,7 +153,6 @@ def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(tmp_path, 
         f"{rule}\n"
         f"{rule}\n"
         "Discovery errors\n"
-        "│\n"
         "│ .\n"
         "│   No such file or directory (errno 2)\n"
     )
@@ -296,7 +295,7 @@ def test_execution_uses_retained_inventory_for_coverage_and_status(monkeypatch, 
     assert discovery_inventory.errors == []
     assert "Files discovered: 1   Metadata observed: 1" in captured.err
     assert "Discovery errors: 1" in captured.err
-    assert "\nDiscovery errors\n│\n│ blocked\n" in captured.err
+    assert "\nDiscovery errors\n│ blocked\n" in captured.err
     assert "+ Artist — Album (1)" in captured.out
 
 
@@ -366,7 +365,7 @@ def test_diagnostics_flush_stdout_before_final_stderr_write(
         f"{rule}\n"
     )
     assert stderr.writes[1] == (
-        f"{rule}\nDiscovery errors\n│\n│ .\n│   No such file or directory (errno 2)\n"
+        f"{rule}\nDiscovery errors\n│ .\n│   No such file or directory (errno 2)\n"
     )
     assert stdout.value == (
         "Album grouping\n"
@@ -424,7 +423,6 @@ def test_shared_buffered_pipe_receives_coverage_grouping_diagnostics_order(
         "Groups are suggestions and may be incomplete.\n"
         f"{rule}\n"
         "Discovery errors\n"
-        "│\n"
         "│ .\n"
         "│   No such file or directory (errno 2)\n"
     ).encode()
