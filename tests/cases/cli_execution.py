@@ -2,6 +2,9 @@
 
 """Private read-only inspection invocation tests."""
 
+import io
+import os
+import re
 import shutil
 from pathlib import Path
 
@@ -19,6 +22,7 @@ from afyna import (
 )
 
 FIXTURE_AUDIO = Path(__file__).resolve().parents[1] / "fixtures" / "audio"
+ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
 class _Stream:
@@ -27,23 +31,34 @@ class _Stream:
         *,
         isatty: bool = False,
         name: str = "",
-        log: list[str] | None = None,
+        log: list[tuple[str, str]] | None = None,
     ):
         self._isatty = isatty
         self._name = name
         self._log = log
         self.value = ""
         self.writes: list[str] = []
+        self.flushes = 0
 
     def isatty(self) -> bool:
         return self._isatty
 
     def write(self, text: str) -> int:
         if self._log is not None:
-            self._log.append(self._name)
+            self._log.append(("write", self._name))
         self.writes.append(text)
         self.value += text
         return len(text)
+
+    def flush(self) -> None:
+        self.flushes += 1
+        if self._log is not None:
+            self._log.append(("flush", self._name))
+
+
+def _assert_clean_stderr_and_grouping(coverage: str, grouping: str) -> None:
+    assert coverage.endswith("\n") and not coverage.endswith("\n\n")
+    assert grouping.endswith("\n") and not grouping.endswith("\n\n")
 
 
 def test_real_mixed_source_emits_coverage_and_compact_grouping(tmp_path, capsys):
@@ -72,7 +87,7 @@ def test_real_mixed_source_emits_coverage_and_compact_grouping(tmp_path, capsys)
     assert captured.err.startswith("─")
     assert "Files discovered: 4   Metadata observed: 2" in captured.err
     assert "Metadata failures: 1   Not attempted: 1" in captured.err
-    assert "\nMetadata failures\n\n  bad.flac\n" in captured.err
+    assert "\nMetadata failures\n│\n│ bad.flac\n" in captured.err
     assert captured.out.startswith("Album grouping\n")
     assert "1 candidate - 1 proposed, 0 unresolved" in captured.out
     assert "2 files considered - 0 ungrouped" in captured.out
@@ -81,14 +96,10 @@ def test_real_mixed_source_emits_coverage_and_compact_grouping(tmp_path, capsys)
     assert "Files discovered" not in captured.out
     assert "Album grouping" not in captured.err
     assert "\x1b[" not in captured.out
-    for stream in (captured.out, captured.err):
-        assert stream.endswith("\n")
-        assert not stream.endswith("\n\n")
+    _assert_clean_stderr_and_grouping(captured.err, captured.out)
 
 
-def test_partial_discovery_retains_work_emits_both_and_returns_one(
-    tmp_path, capsys
-):
+def test_partial_discovery_retains_work_emits_both_and_returns_one(tmp_path, capsys):
     source = tmp_path / "source"
     source.mkdir()
     shutil.copyfile(FIXTURE_AUDIO / "blackbird.flac", source / "song.flac")
@@ -100,17 +111,16 @@ def test_partial_discovery_retains_work_emits_both_and_returns_one(
     assert status == 1
     assert "Files discovered: 1   Metadata observed: 1" in captured.err
     assert "Discovery errors: 1" in captured.err
-    assert "\nDiscovery errors\n\n  broken.flac\n" in captured.err
+    assert "\nDiscovery errors\n│\n│ broken.flac\n" in captured.err
     assert "No such file or directory (errno 2)" in captured.err
     assert "1 candidate - 1 proposed, 0 unresolved" in captured.out
     assert "1 file considered - 0 ungrouped" in captured.out
     assert "+ Fixture Artist One — Fixture Album One (1)" in captured.out
     assert "Files discovered" not in captured.out
+    assert "Album grouping" not in captured.err
 
 
-def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(
-    tmp_path, capsys
-):
+def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(tmp_path, capsys):
     empty = tmp_path / "empty"
     empty.mkdir()
 
@@ -141,11 +151,29 @@ def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(
         "Files discovered: 0   Metadata observed: 0\n"
         "Discovery errors: 1\n"
         f"{rule}\n"
-        "Discovery errors\n\n"
-        "  .\n"
-        "    No such file or directory (errno 2)\n"
+        f"{rule}\n"
+        "Discovery errors\n"
+        "│\n"
+        "│ .\n"
+        "│   No such file or directory (errno 2)\n"
     )
     assert missing_captured.out == empty_captured.out
+
+
+def test_unattempted_only_source_emits_no_diagnostic_block(tmp_path, capsys):
+    (tmp_path / "notes.txt").write_text("notes")
+
+    status = cli._run_inspection(["inspect", str(tmp_path)])
+
+    captured = capsys.readouterr()
+    assert status == 0
+    assert "Not attempted: 1" in captured.err
+    assert "Metadata failures" not in captured.err
+    assert "Discovery errors" not in captured.err
+    # coverage framing only: two rules, no diagnostic separator
+    assert captured.err.count("─") == 2 * len(
+        "Files discovered: 1   Metadata observed: 0"
+    )
 
 
 def test_execution_hands_off_original_evidence_and_preserves_multiplicity(
@@ -167,9 +195,7 @@ def test_execution_hands_off_original_evidence_and_preserves_multiplicity(
         discovery_errors=(),
     )
     calls = {}
-    original_grouping = (
-        cli.propose_album_groupings_from_vorbis_comment_inventory
-    )
+    original_grouping = cli.propose_album_groupings_from_vorbis_comment_inventory
 
     def fake_discover(source_directory, **kwargs):
         calls["source"] = source_directory
@@ -207,9 +233,7 @@ def test_execution_hands_off_original_evidence_and_preserves_multiplicity(
     assert "+ Artist — Album (2)" in captured.out
 
 
-def test_execution_uses_retained_inventory_for_coverage_and_status(
-    monkeypatch, capsys
-):
+def test_execution_uses_retained_inventory_for_coverage_and_status(monkeypatch, capsys):
     source = Path("/work/source")
     observed = source / "track.flac"
     blocked = source / "blocked"
@@ -223,9 +247,7 @@ def test_execution_uses_retained_inventory_for_coverage_and_status(
     discovery_inventory = FileDiscoveryInventory(
         files=[observed],
         errors=[
-            DiscoveryError(
-                blocked, PermissionError(13, "Permission denied")
-            ),
+            DiscoveryError(blocked, PermissionError(13, "Permission denied")),
         ],
     )
     original_grouping = cli.propose_album_groupings_from_vorbis_comment_inventory
@@ -274,29 +296,77 @@ def test_execution_uses_retained_inventory_for_coverage_and_status(
     assert discovery_inventory.errors == []
     assert "Files discovered: 1   Metadata observed: 1" in captured.err
     assert "Discovery errors: 1" in captured.err
-    assert "\nDiscovery errors\n\n  blocked\n" in captured.err
+    assert "\nDiscovery errors\n│\n│ blocked\n" in captured.err
     assert "+ Artist — Album (1)" in captured.out
 
 
-def test_reports_write_stderr_first_then_stdout_with_single_newlines(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("isatty", (False, True))
+def test_clean_writes_and_flushes_cover_stderr_then_stdout_without_final_flush(
+    tmp_path, monkeypatch, isatty
 ):
-    log: list[str] = []
-    stdout = _Stream(name="stdout", log=log)
-    stderr = _Stream(name="stderr", log=log)
+    (tmp_path / "notes.txt").write_text("notes")  # unattempted only
+    log: list[tuple[str, str]] = []
+    stdout = _Stream(isatty=isatty, name="stdout", log=log)
+    stderr = _Stream(isatty=isatty, name="stderr", log=log)
     monkeypatch.setattr(cli.sys, "stdout", stdout)
     monkeypatch.setattr(cli.sys, "stderr", stderr)
-    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("NO_COLOR", "1")
 
     status = cli._run_inspection(["inspect", str(tmp_path)])
 
-    rule = "─" * len("Files discovered: 0   Metadata observed: 0")
+    rule = "─" * len("Files discovered: 1   Metadata observed: 0")
     assert status == 0
-    assert log == ["stderr", "stdout"]
-    assert len(stderr.writes) == 1
+    assert log == [
+        ("write", "stderr"),
+        ("flush", "stderr"),
+        ("write", "stdout"),
+    ]
+    assert stderr.flushes == 1 and stdout.flushes == 0
+    assert stderr.writes == [
+        f"{rule}\n"
+        "Files discovered: 1   Metadata observed: 0\n"
+        "Not attempted: 1\n"
+        f"{rule}\n"
+    ]
     assert len(stdout.writes) == 1
-    assert stderr.value == (
-        f"{rule}\nFiles discovered: 0   Metadata observed: 0\n{rule}\n"
+    assert stdout.value.startswith("Album grouping\n")
+    assert "Not attempted" not in stdout.value
+    assert "Files discovered" not in stdout.value
+    assert "Album grouping" not in stderr.value
+
+
+@pytest.mark.parametrize("isatty", (False, True))
+def test_diagnostics_flush_stdout_before_final_stderr_write(
+    tmp_path, monkeypatch, isatty
+):
+    log: list[tuple[str, str]] = []
+    stdout = _Stream(isatty=isatty, name="stdout", log=log)
+    stderr = _Stream(isatty=isatty, name="stderr", log=log)
+    monkeypatch.setattr(cli.sys, "stdout", stdout)
+    monkeypatch.setattr(cli.sys, "stderr", stderr)
+    monkeypatch.setenv("NO_COLOR", "1")
+
+    status = cli._run_inspection(["inspect", str(tmp_path / "missing")])
+
+    rule = "─" * len("Files discovered: 0   Metadata observed: 0")
+    assert status == 1
+    assert log == [
+        ("write", "stderr"),
+        ("flush", "stderr"),
+        ("write", "stdout"),
+        ("flush", "stdout"),
+        ("write", "stderr"),
+    ]
+    assert stderr.flushes == 1 and stdout.flushes == 1
+    assert len(stderr.writes) == 2 and len(stdout.writes) == 1
+    assert stderr.writes[0] == (
+        f"{rule}\n"
+        "Files discovered: 0   Metadata observed: 0\n"
+        "Discovery errors: 1\n"
+        f"{rule}\n"
+    )
+    assert stderr.writes[1] == (
+        f"{rule}\nDiscovery errors\n│\n│ .\n│   No such file or directory (errno 2)\n"
     )
     assert stdout.value == (
         "Album grouping\n"
@@ -306,11 +376,60 @@ def test_reports_write_stderr_first_then_stdout_with_single_newlines(
         "+ Proposed, ? Unresolved\n"
         "Groups are suggestions and may be incomplete.\n"
     )
-    assert "Files discovered" not in stdout.value
-    assert "Album grouping" not in stderr.value
-    for value in (stdout.value, stderr.value):
-        assert value.endswith("\n")
-        assert not value.endswith("\n\n")
+
+
+def test_shared_buffered_pipe_receives_coverage_grouping_diagnostics_order(
+    tmp_path, monkeypatch
+):
+    read_fd, write_fd = os.pipe()
+    stdout_fd = os.dup(write_fd)
+    stderr_fd = os.dup(write_fd)
+    os.close(write_fd)
+    stdout = io.TextIOWrapper(
+        io.BufferedWriter(io.FileIO(stdout_fd, "w")),
+        encoding="utf-8",
+        line_buffering=False,
+    )
+    # like python's real stderr, flush line writes even when piped
+    stderr = io.TextIOWrapper(
+        io.BufferedWriter(io.FileIO(stderr_fd, "w")),
+        encoding="utf-8",
+        line_buffering=True,
+    )
+    try:
+        monkeypatch.setattr(cli.sys, "stdout", stdout)
+        monkeypatch.setattr(cli.sys, "stderr", stderr)
+
+        status = cli._run_inspection(["inspect", str(tmp_path / "missing")])
+    finally:
+        stdout.close()
+        stderr.close()
+
+    received = b""
+    while chunk := os.read(read_fd, 65_536):
+        received += chunk
+    os.close(read_fd)
+
+    rule = "─" * len("Files discovered: 0   Metadata observed: 0")
+    expected = (
+        f"{rule}\n"
+        "Files discovered: 0   Metadata observed: 0\n"
+        "Discovery errors: 1\n"
+        f"{rule}\n"
+        "Album grouping\n"
+        "0 candidates - 0 proposed, 0 unresolved\n"
+        "0 files considered - 0 ungrouped\n"
+        "\n"
+        "+ Proposed, ? Unresolved\n"
+        "Groups are suggestions and may be incomplete.\n"
+        f"{rule}\n"
+        "Discovery errors\n"
+        "│\n"
+        "│ .\n"
+        "│   No such file or directory (errno 2)\n"
+    ).encode()
+    assert status == 1
+    assert received == expected
 
 
 @pytest.mark.parametrize(
@@ -352,21 +471,25 @@ def test_grouping_density_follows_parsed_mode(
 
 
 @pytest.mark.parametrize(
-    ("stdout_isatty", "stderr_isatty", "no_color", "expected_color"),
+    ("stdout_isatty", "stderr_isatty", "no_color", "stdout_color", "stderr_color"),
     (
-        (True, False, None, True),
-        (True, True, "", True),
-        (True, True, "1", False),
-        (False, True, None, False),
+        (True, False, None, True, False),
+        (False, True, None, False, True),
+        (True, True, "", True, True),
+        (True, True, "1", False, False),
+        (True, True, "0", False, False),
+        (False, True, "no", False, False),
+        (False, False, None, False, False),
     ),
 )
-def test_grouping_color_follows_stdout_terminal_and_no_color(
+def test_stream_colors_follow_their_own_terminal_and_no_color(
     tmp_path,
     monkeypatch,
     stdout_isatty,
     stderr_isatty,
     no_color,
-    expected_color,
+    stdout_color,
+    stderr_color,
 ):
     stdout = _Stream(isatty=stdout_isatty)
     stderr = _Stream(isatty=stderr_isatty)
@@ -377,31 +500,61 @@ def test_grouping_color_follows_stdout_terminal_and_no_color(
     else:
         monkeypatch.setenv("NO_COLOR", no_color)
 
-    status = cli._run_inspection(["inspect", str(tmp_path)])
+    status = cli._run_inspection(["inspect", str(tmp_path / "missing")])
 
-    assert status == 0
-    assert ("\x1b[" in stdout.value) is expected_color
-    assert "\x1b[" not in stderr.value
+    assert status == 1
+    assert ("\x1b[" in stdout.value) is stdout_color
+    assert ("\x1b[" in stderr.value) is stderr_color
 
 
+def test_colored_streams_strip_to_exact_plain_stream_output(tmp_path, monkeypatch):
+    source = tmp_path / "missing"
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    plain_out = _Stream(isatty=False)
+    plain_err = _Stream(isatty=False)
+    monkeypatch.setattr(cli.sys, "stdout", plain_out)
+    monkeypatch.setattr(cli.sys, "stderr", plain_err)
+    plain_status = cli._run_inspection(["inspect", str(source)])
+
+    color_out = _Stream(isatty=True)
+    color_err = _Stream(isatty=True)
+    monkeypatch.setattr(cli.sys, "stdout", color_out)
+    monkeypatch.setattr(cli.sys, "stderr", color_err)
+    color_status = cli._run_inspection(["inspect", str(source)])
+
+    assert plain_status == color_status == 1
+    assert ANSI_SGR.sub("", color_out.value) == plain_out.value
+    assert ANSI_SGR.sub("", color_err.value) == plain_err.value
+    assert "\x1b[" in color_out.value and "\x1b[" in color_err.value
+
+
+@pytest.mark.parametrize("failing_stage", ("stderr", "grouping"))
 def test_report_preparation_failure_propagates_without_emission(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, failing_stage
 ):
     stdout = _Stream()
     stderr = _Stream()
     monkeypatch.setattr(cli.sys, "stdout", stdout)
     monkeypatch.setattr(cli.sys, "stderr", stderr)
+    failure = RuntimeError(f"{failing_stage} preparation failed")
 
-    def failing_format(result, *, extended=False, color=False):
-        raise RuntimeError("grouping preparation failed")
+    def failing_format(*args, **kwargs):
+        raise failure
 
-    monkeypatch.setattr(cli, "format_album_grouping_report", failing_format)
+    target = (
+        "_format_inspection_stderr"
+        if failing_stage == "stderr"
+        else "format_album_grouping_report"
+    )
+    monkeypatch.setattr(cli, target, failing_format)
 
-    with pytest.raises(RuntimeError, match="grouping preparation failed"):
+    with pytest.raises(RuntimeError) as raised:
         cli._run_inspection(["inspect", str(tmp_path)])
 
-    assert stdout.writes == []
-    assert stderr.writes == []
+    assert raised.value is failure
+    assert stdout.writes == [] and stderr.writes == []
+    assert stdout.flushes == 0 and stderr.flushes == 0
     assert stdout.value == stderr.value == ""
 
 
@@ -427,4 +580,5 @@ def test_discovery_failures_and_interruptions_propagate_without_emission(
 
     assert stdout.writes == []
     assert stderr.writes == []
+    assert stdout.flushes == 0 and stderr.flushes == 0
     assert stdout.value == stderr.value == ""

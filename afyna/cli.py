@@ -11,6 +11,7 @@ import os
 import sys
 import unicodedata
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from .album_grouping_report import format_album_grouping_report
@@ -101,10 +102,17 @@ def _display_pathname(path: Path, source: Path) -> str:
     return str(path)
 
 
-def _format_diagnostic(path: Path, error: Exception, source: Path) -> str:
+def _style(text: str, code: str, color: bool) -> str:
+    return f"\x1b[{code}m{text}\x1b[0m" if color else text
+
+
+def _format_diagnostic(
+    path: Path, error: Exception, source: Path, *, color: bool = False
+) -> str:
     retained_pathname = str(path)
     display_pathname = _display_pathname(path, source)
-    lines = [f"  {_protect_literal(display_pathname)}"]
+    glyph = _style("│", "91", color)
+    lines = [f"{glyph} {_protect_literal(display_pathname)}"]
     custom_message = None
     if isinstance(error, OSError) and type(error).__str__ is not OSError.__str__:
         custom_message = str(error)
@@ -118,31 +126,45 @@ def _format_diagnostic(path: Path, error: Exception, source: Path) -> str:
         explanation = _protect_literal(error.strerror)
         if isinstance(error.errno, int):
             explanation += f" (errno {error.errno:d})"
-        lines.append(f"    {explanation}")
+        lines.append(f"{glyph}   {_style(explanation, '2', color)}")
         if (
             error.filename is not None
             and (filename := str(error.filename)) != retained_pathname
         ):
-            lines.append(f"    Error filename: {_protect_literal(filename)}")
+            label = _style("Error filename:", "2", color)
+            lines.append(f"{glyph}   {label} {_protect_literal(filename)}")
     else:
         explanation = _protect_literal(type(error).__name__)
         message = str(error) if custom_message is None else custom_message
         if message:
             explanation += f": {_protect_literal(message)}"
-        lines.append(f"    {explanation}")
+        lines.append(f"{glyph}   {_style(explanation, '2', color)}")
     if isinstance(error, OSError) and error.filename2 is not None:
-        lines.append(
-            f"    Second error filename: {_protect_literal(str(error.filename2))}"
-        )
+        label = _style("Second error filename:", "2", color)
+        lines.append(f"{glyph}   {label} {_protect_literal(str(error.filename2))}")
     return "\n".join(lines)
 
 
-def _format_inspection_coverage(
-    inventory: MetadataObservationInventory, source: Path
+@dataclass(frozen=True)
+class _InspectionStderr:
+    coverage: str
+    diagnostics: str | None
+
+
+def _format_count_fields(
+    fields: Sequence[tuple[str, int]], *, color: bool
 ) -> str:
-    """Present occurrence coverage and retained diagnostics as plain text."""
+    return "   ".join(
+        f"{label}: {_style(f'{count:,}', '1', color)}" for label, count in fields
+    )
+
+
+def _format_inspection_stderr(
+    inventory: MetadataObservationInventory, source: Path, *, color: bool = False
+) -> _InspectionStderr:
+    """Format ruled coverage and optional diagnostics without emitting them."""
     discovery_diagnostics = [
-        _format_diagnostic(diagnostic.path, diagnostic.error, source)
+        _format_diagnostic(diagnostic.path, diagnostic.error, source, color=color)
         for diagnostic in inventory.discovery_errors
     ]
     metadata_diagnostics = []
@@ -154,41 +176,63 @@ def _format_inspection_coverage(
         elif isinstance(outcome, AudioFileObservationFailure):
             failures += 1
             metadata_diagnostics.append(
-                _format_diagnostic(occurrence.path, outcome.error, source)
+                _format_diagnostic(
+                    occurrence.path, outcome.error, source, color=color
+                )
             )
         else:
             observed += 1
 
-    coverage_lines = [
-        f"Files discovered: {len(inventory.occurrences):,}"
-        f"   Metadata observed: {observed:,}"
-    ]
-    supplementary = [
-        f"{label}: {count:,}"
+    primary_fields = (
+        ("Files discovered", len(inventory.occurrences)),
+        ("Metadata observed", observed),
+    )
+    supplementary_fields = tuple(
+        (label, count)
         for label, count in (
             ("Metadata failures", failures),
             ("Not attempted", not_attempted),
             ("Discovery errors", len(inventory.discovery_errors)),
         )
         if count
+    )
+    plain_coverage_lines = [_format_count_fields(primary_fields, color=False)]
+    coverage_lines = [_format_count_fields(primary_fields, color=color)]
+    if supplementary_fields:
+        plain_coverage_lines.append(
+            _format_count_fields(supplementary_fields, color=False)
+        )
+        coverage_lines.append(
+            _format_count_fields(supplementary_fields, color=color)
+        )
+    rule = _style(
+        "─" * max(len(line) for line in plain_coverage_lines), "2", color
+    )
+    coverage = "\n".join((rule, *coverage_lines, rule))
+
+    sections = [
+        (heading, diagnostics)
+        for heading, diagnostics in (
+            ("Discovery errors", discovery_diagnostics),
+            ("Metadata failures", metadata_diagnostics),
+        )
+        if diagnostics
     ]
-    if supplementary:
-        coverage_lines.append("   ".join(supplementary))
-    rule = "─" * max(len(line) for line in coverage_lines)
-    lines = [rule, *coverage_lines, rule]
-    first_section = True
-    for heading, diagnostics in (
-        ("Discovery errors", discovery_diagnostics),
-        ("Metadata failures", metadata_diagnostics),
-    ):
-        if diagnostics:
-            if not first_section:
-                lines.append("")
-            lines.append(heading)
-            for diagnostic in diagnostics:
-                lines.extend(("", diagnostic))
-            first_section = False
-    return "\n".join(lines)
+    if not sections:
+        return _InspectionStderr(coverage=coverage, diagnostics=None)
+
+    diagnostic_lines = [rule]
+    for index, (heading, diagnostics) in enumerate(sections):
+        if index:
+            diagnostic_lines.append("")
+        diagnostic_lines.extend(
+            (_style(heading, "1;91", color), _style("│", "91", color))
+        )
+        for diagnostic in diagnostics:
+            diagnostic_lines.extend(diagnostic.split("\n"))
+    return _InspectionStderr(
+        coverage=coverage, diagnostics="\n".join(diagnostic_lines)
+    )
 
 
 def _run_inspection(argv: Sequence[str]) -> int:
@@ -200,12 +244,20 @@ def _run_inspection(argv: Sequence[str]) -> int:
     grouping = propose_album_groupings_from_vorbis_comment_inventory(
         metadata_inventory
     )
-    coverage_report = _format_inspection_coverage(metadata_inventory, source)
+    stderr_report = _format_inspection_stderr(
+        metadata_inventory,
+        source,
+        color=sys.stderr.isatty() and not os.environ.get("NO_COLOR"),
+    )
     grouping_report = format_album_grouping_report(
         grouping.grouping_result,
         extended=arguments.report_mode == "extended",
         color=sys.stdout.isatty() and not os.environ.get("NO_COLOR"),
     )
-    sys.stderr.write(coverage_report + "\n")
+    sys.stderr.write(stderr_report.coverage + "\n")
+    sys.stderr.flush()
     sys.stdout.write(grouping_report + "\n")
+    if stderr_report.diagnostics is not None:
+        sys.stdout.flush()
+        sys.stderr.write(stderr_report.diagnostics + "\n")
     return 1 if metadata_inventory.discovery_errors else 0

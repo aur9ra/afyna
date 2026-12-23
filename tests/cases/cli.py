@@ -2,6 +2,7 @@
 
 """Static inspection coverage and retained diagnostic tests."""
 
+import re
 from pathlib import Path
 
 from afyna import (
@@ -12,7 +13,9 @@ from afyna import (
     MetadataObservationInventory,
     MetadataObservationOccurrence,
 )
-from afyna.cli import _format_inspection_coverage
+from afyna.cli import _format_inspection_stderr
+
+ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def _framed(*coverage_lines: str) -> str:
@@ -20,12 +23,17 @@ def _framed(*coverage_lines: str) -> str:
     return "\n".join((rule, *coverage_lines, rule))
 
 
+def _diagnostic_block(*lines: str) -> str:
+    return "\n".join(lines)
+
+
 def test_empty_inventory_shows_both_primary_zero_counts():
     inventory = MetadataObservationInventory((), ())
 
-    assert _format_inspection_coverage(inventory, Path("/music")) == _framed(
-        "Files discovered: 0   Metadata observed: 0"
-    )
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.coverage == _framed("Files discovered: 0   Metadata observed: 0")
+    assert report.diagnostics is None
 
 
 def test_all_success_counts_populated_absent_and_empty_metadata():
@@ -46,19 +54,23 @@ def test_all_success_counts_populated_absent_and_empty_metadata():
         (),
     )
 
-    assert _format_inspection_coverage(inventory, Path("/music")) == _framed(
-        "Files discovered: 3   Metadata observed: 3"
-    )
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.coverage == _framed("Files discovered: 3   Metadata observed: 3")
+    assert report.diagnostics is None
 
 
-def test_unattempted_occurrence_needs_no_diagnostic():
+def test_unattempted_occurrence_needs_no_diagnostic_or_separator():
     occurrence = MetadataObservationOccurrence(Path("/music/skipped.flac"), None)
     inventory = MetadataObservationInventory((occurrence,), ())
 
-    assert _format_inspection_coverage(inventory, Path("/music")) == _framed(
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.coverage == _framed(
         "Files discovered: 1   Metadata observed: 0",
         "Not attempted: 1",
     )
+    assert report.diagnostics is None
 
 
 def test_metadata_failure_alone_shows_its_count_and_diagnostic():
@@ -68,14 +80,19 @@ def test_metadata_failure_alone_shows_its_count_and_diagnostic():
     )
     inventory = MetadataObservationInventory((failure,), ())
 
-    assert _format_inspection_coverage(inventory, Path("/music")) == (
-        _framed(
-            "Files discovered: 1   Metadata observed: 0",
-            "Metadata failures: 1",
-        )
-        + "\nMetadata failures\n\n"
-        "  Björk/It's \"Oh So Quiet\".flac\n"
-        '    ValueError: Invalid "álbum" comment'
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.coverage == _framed(
+        "Files discovered: 1   Metadata observed: 0",
+        "Metadata failures: 1",
+    )
+    rule = "─" * len("Files discovered: 1   Metadata observed: 0")
+    assert report.diagnostics == (
+        f"{rule}\n"
+        "Metadata failures\n"
+        "│\n"
+        '│ Björk/It\'s "Oh So Quiet".flac\n'
+        '│   ValueError: Invalid "álbum" comment'
     )
 
 
@@ -85,18 +102,19 @@ def test_discovery_error_alone_does_not_add_a_discovered_occurrence():
         (), (DiscoveryDiagnostic(path, PermissionError("access denied")),)
     )
 
-    assert _format_inspection_coverage(inventory, Path("/music")) == (
-        _framed(
-            "Files discovered: 0   Metadata observed: 0",
-            "Discovery errors: 1",
-        )
-        + "\nDiscovery errors\n\n"
-        "  blocked\n"
-        "    PermissionError: access denied"
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.coverage == _framed(
+        "Files discovered: 0   Metadata observed: 0",
+        "Discovery errors: 1",
+    )
+    rule = "─" * len("Files discovered: 0   Metadata observed: 0")
+    assert report.diagnostics == (
+        f"{rule}\nDiscovery errors\n│\n│ blocked\n│   PermissionError: access denied"
     )
 
 
-def test_mixed_coverage_preserves_occurrence_and_diagnostic_order_and_multiplicity():
+def test_mixed_coverage_preserves_order_multiplicity_and_dense_layout():
     failed = Path("/music/z.flac")
     observed = Path("/music/observed.flac")
     other_failed = Path("/music/a.flac")
@@ -106,9 +124,12 @@ def test_mixed_coverage_preserves_occurrence_and_diagnostic_order_and_multiplici
             failed, OSError(5, "cannot read metadata for /music/z.flac", str(failed))
         ),
     )
-    success = MetadataObservationOccurrence(observed, AudioFileObservation(observed, ()))
+    success = MetadataObservationOccurrence(
+        observed, AudioFileObservation(observed, ())
+    )
     blocked = DiscoveryDiagnostic(
-        Path("/music/z-blocked"), PermissionError(13, "Permission denied", "/music/z-blocked")
+        Path("/music/z-blocked"),
+        PermissionError(13, "Permission denied", "/music/z-blocked"),
     )
     inventory = MetadataObservationInventory(
         (
@@ -132,55 +153,75 @@ def test_mixed_coverage_preserves_occurrence_and_diagnostic_order_and_multiplici
         ),
     )
 
-    assert _format_inspection_coverage(inventory, Path("/music")) == (
-        _framed(
-            "Files discovered: 6   Metadata observed: 2",
-            "Metadata failures: 3   Not attempted: 1   Discovery errors: 3",
-        )
-        + "\nDiscovery errors\n\n"
-        "  z-blocked\n"
-        "    Permission denied (errno 13)\n\n"
-        "  a-file\n"
-        "    source is not a directory (errno 20)\n\n"
-        "  z-blocked\n"
-        "    Permission denied (errno 13)\n\n"
-        "Metadata failures\n\n"
-        "  z.flac\n"
-        "    cannot read metadata for /music/z.flac (errno 5)\n\n"
-        "  a.flac\n"
-        "    EOFError\n\n"
-        "  z.flac\n"
-        "    cannot read metadata for /music/z.flac (errno 5)"
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.coverage == _framed(
+        "Files discovered: 6   Metadata observed: 2",
+        "Metadata failures: 3   Not attempted: 1   Discovery errors: 3",
+    )
+    rule = "─" * max(
+        len("Files discovered: 6   Metadata observed: 2"),
+        len("Metadata failures: 3   Not attempted: 1   Discovery errors: 3"),
+    )
+    assert report.diagnostics == _diagnostic_block(
+        rule,
+        "Discovery errors",
+        "│",
+        "│ z-blocked",
+        "│   Permission denied (errno 13)",
+        "│ a-file",
+        "│   source is not a directory (errno 20)",
+        "│ z-blocked",
+        "│   Permission denied (errno 13)",
+        "",
+        "Metadata failures",
+        "│",
+        "│ z.flac",
+        "│   cannot read metadata for /music/z.flac (errno 5)",
+        "│ a.flac",
+        "│   EOFError",
+        "│ z.flac",
+        "│   cannot read metadata for /music/z.flac (errno 5)",
     )
 
 
 def test_distinct_filesystem_filenames_preserve_spelling_and_position():
     path = Path("/music/link.flac")
     error = PermissionError(
-        13, "Permission denied", "/music/./link.flac", None, "/storage/archive\ntrack.flac"
+        13,
+        "Permission denied",
+        "/music/./link.flac",
+        None,
+        "/storage/archive\ntrack.flac",
     )
-    inventory = MetadataObservationInventory(
-        (), (DiscoveryDiagnostic(path, error),)
-    )
+    inventory = MetadataObservationInventory((), (DiscoveryDiagnostic(path, error),))
 
-    assert _format_inspection_coverage(inventory, Path("/music")).endswith(
-        "  link.flac\n"
-        "    Permission denied (errno 13)\n"
-        "    Error filename: /music/./link.flac\n"
-        '    Second error filename: "/storage/archive\\ntrack.flac"'
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.diagnostics is not None
+    assert report.diagnostics.endswith(
+        "│ link.flac\n"
+        "│   Permission denied (errno 13)\n"
+        "│   Error filename: /music/./link.flac\n"
+        '│   Second error filename: "/storage/archive\\ntrack.flac"'
     )
 
 
 def test_filesystem_error_keeps_second_operand_matching_observed_path():
     path = Path("/music/link.flac")
-    error = PermissionError(13, "Permission denied", "/music/source.flac", None, str(path))
+    error = PermissionError(
+        13, "Permission denied", "/music/source.flac", None, str(path)
+    )
     inventory = MetadataObservationInventory((), (DiscoveryDiagnostic(path, error),))
 
-    assert _format_inspection_coverage(inventory, Path("/music")).endswith(
-        "  link.flac\n"
-        "    Permission denied (errno 13)\n"
-        "    Error filename: /music/source.flac\n"
-        "    Second error filename: /music/link.flac"
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.diagnostics is not None
+    assert report.diagnostics.endswith(
+        "│ link.flac\n"
+        "│   Permission denied (errno 13)\n"
+        "│   Error filename: /music/source.flac\n"
+        "│   Second error filename: /music/link.flac"
     )
 
 
@@ -200,12 +241,15 @@ def test_primary_filename_redundancy_compares_retained_observed_pathname():
         ),
     )
 
-    assert _format_inspection_coverage(inventory, Path("/music")).endswith(
-        "  link.flac\n"
-        "    Permission denied (errno 13)\n\n"
-        "  link.flac\n"
-        "    Permission denied (errno 13)\n"
-        "    Error filename: link.flac"
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.diagnostics is not None
+    assert report.diagnostics.endswith(
+        "│ link.flac\n"
+        "│   Permission denied (errno 13)\n"
+        "│ link.flac\n"
+        "│   Permission denied (errno 13)\n"
+        "│   Error filename: link.flac"
     )
 
 
@@ -218,9 +262,12 @@ def test_structured_filesystem_error_preserves_custom_string_details():
     error = ArchiveError(5, "cannot read archive", str(path))
     inventory = MetadataObservationInventory((), (DiscoveryDiagnostic(path, error),))
 
-    assert _format_inspection_coverage(inventory, Path("/music")).endswith(
-        "  archive\n"
-        '    ArchiveError: "[Errno 5] cannot read archive: \'/music/archive\'\\n'
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.diagnostics is not None
+    assert report.diagnostics.endswith(
+        "│ archive\n"
+        "│   ArchiveError: \"[Errno 5] cannot read archive: '/music/archive'\\n"
         'Archive member: track.flac"'
     )
 
@@ -231,7 +278,9 @@ def test_unsafe_content_is_escaped_and_distinguished_from_literal_escapes():
     unsafe_error_type = type("Decode\nError", (ValueError,), {})
     inventory = MetadataObservationInventory(
         tuple(
-            MetadataObservationOccurrence(path, AudioFileObservationFailure(path, error))
+            MetadataObservationOccurrence(
+                path, AudioFileObservationFailure(path, error)
+            )
             for path, error in (
                 (unsafe_path, unsafe_error_type("bad\r\u2028\x1b[2J\x9b2J")),
                 (literal_path, ValueError(r"bad\r\u2028\x1b[2J\x9b2J")),
@@ -239,13 +288,20 @@ def test_unsafe_content_is_escaped_and_distinguished_from_literal_escapes():
         ),
         (),
     )
-
-    assert _format_inspection_coverage(inventory, Path("/music")).endswith(
-        '  "bad\\nname.flac"\n'
-        '    "Decode\\nError": "bad\\r\\u2028\\x1b[2J\\x9b2J"\n\n'
-        '  "bad\\\\nname.flac"\n'
-        '    ValueError: "bad\\\\r\\\\u2028\\\\x1b[2J\\\\x9b2J"'
+    expected_tail = (
+        '│ "bad\\nname.flac"\n'
+        '│   "Decode\\nError": "bad\\r\\u2028\\x1b[2J\\x9b2J"\n'
+        '│ "bad\\\\nname.flac"\n'
+        '│   ValueError: "bad\\\\r\\\\u2028\\\\x1b[2J\\\\x9b2J"'
     )
+
+    plain = _format_inspection_stderr(inventory, Path("/music"))
+    colored = _format_inspection_stderr(inventory, Path("/music"), color=True)
+
+    assert plain.diagnostics is not None and plain.diagnostics.endswith(expected_tail)
+    assert colored.diagnostics is not None
+    assert ANSI_SGR.sub("", colored.diagnostics).endswith(expected_tail)
+    assert "\x1b[2J" not in colored.diagnostics
 
 
 def test_boundary_whitespace_and_literal_quotes_do_not_collide():
@@ -259,11 +315,14 @@ def test_boundary_whitespace_and_literal_quotes_do_not_collide():
         ),
     )
 
-    assert _format_inspection_coverage(inventory, Path("/music")).endswith(
-        '  "track.flac "\n'
-        '    " cannot access " (errno 5)\n\n'
-        '  "\\"track.flac \\""\n'
-        '    "\\" cannot access \\"" (errno 5)'
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.diagnostics is not None
+    assert report.diagnostics.endswith(
+        '│ "track.flac "\n'
+        '│   " cannot access " (errno 5)\n'
+        '│ "\\"track.flac \\""\n'
+        '│   "\\" cannot access \\"" (errno 5)'
     )
 
 
@@ -275,33 +334,50 @@ def test_larger_counts_use_comma_separators():
         (occurrence,) * 10_932 + (unattempted,) * 1_548, ()
     )
 
-    assert _format_inspection_coverage(inventory, Path("/music")) == _framed(
+    report = _format_inspection_stderr(inventory, Path("/music"))
+
+    assert report.coverage == _framed(
         "Files discovered: 12,480   Metadata observed: 10,932",
         "Not attempted: 1,548",
     )
 
 
-def test_rule_width_ignores_longer_diagnostic_lines():
-    source = Path("/music")
+def test_every_rule_uses_longest_unstyled_coverage_line_width():
+    failed = Path("/music/failed.flac")
+    failure = MetadataObservationOccurrence(
+        failed, AudioFileObservationFailure(failed, ValueError("x"))
+    )
+    unattempted = MetadataObservationOccurrence(Path("/music/notes.txt"), None)
+    # supplementary line is wider than the primary line and much narrower
+    # than the diagnostic explanations
     inventory = MetadataObservationInventory(
-        (),
-        (
+        (failure,) * 12 + (unattempted,) * 3,
+        tuple(
             DiscoveryDiagnostic(
-                Path("/music/track.flac"),
-                OSError("a diagnostic explanation much longer than the coverage lines"),
-            ),
+                Path(f"/music/blocked-{index}"),
+                OSError(
+                    "a diagnostic explanation much longer than every coverage line"
+                ),
+            )
+            for index in range(4)
         ),
     )
 
-    assert _format_inspection_coverage(inventory, source) == (
-        _framed(
-            "Files discovered: 0   Metadata observed: 0",
-            "Discovery errors: 1",
-        )
-        + "\nDiscovery errors\n\n"
-        "  track.flac\n"
-        "    OSError: a diagnostic explanation much longer than the coverage lines"
+    plain = _format_inspection_stderr(inventory, Path("/music"))
+    colored = _format_inspection_stderr(inventory, Path("/music"), color=True)
+
+    supplementary = "Metadata failures: 12   Not attempted: 3   Discovery errors: 4"
+    width = len(supplementary)
+    rule = "─" * width
+    assert plain.coverage == _framed(
+        "Files discovered: 15   Metadata observed: 0", supplementary
     )
+    assert plain.diagnostics is not None
+    assert plain.diagnostics.startswith(f"{rule}\nDiscovery errors\n│\n")
+    assert colored.coverage.split("\n")[0] == f"\x1b[2m{rule}\x1b[0m"
+    assert colored.diagnostics is not None
+    assert colored.diagnostics.split("\n")[0] == f"\x1b[2m{rule}\x1b[0m"
+    assert ANSI_SGR.sub("", colored.coverage) == plain.coverage
 
 
 def test_source_display_uses_dot_and_falls_back_at_component_boundary():
@@ -317,16 +393,18 @@ def test_source_display_uses_dot_and_falls_back_at_component_boundary():
         ),
     )
 
-    assert _format_inspection_coverage(inventory, source) == (
-        _framed(
-            "Files discovered: 0   Metadata observed: 0",
-            "Discovery errors: 2",
-        )
-        + "\nDiscovery errors\n\n"
-        "  .\n"
-        "    Permission denied (errno 13)\n\n"
-        "  /music-other/file.flac\n"
-        "    Permission denied (errno 13)"
+    report = _format_inspection_stderr(inventory, source)
+
+    assert report.coverage == _framed(
+        "Files discovered: 0   Metadata observed: 0",
+        "Discovery errors: 2",
+    )
+    assert report.diagnostics is not None
+    assert report.diagnostics.endswith(
+        "│ .\n"
+        "│   Permission denied (errno 13)\n"
+        "│ /music-other/file.flac\n"
+        "│   Permission denied (errno 13)"
     )
 
 
@@ -351,19 +429,89 @@ def test_noncanonical_paths_preserve_parent_dotdot_and_symlink_spelling(
         (),
     )
 
-    assert _format_inspection_coverage(inventory, source).endswith(
-        "  ../incoming/track.flac\n    ValueError: failed"
+    report = _format_inspection_stderr(inventory, source)
+    assert report.diagnostics is not None
+    assert report.diagnostics.endswith(
+        "│ ../incoming/track.flac\n│   ValueError: failed"
     )
 
     noncanonical_source = Path(f"{work}/link/../incoming")
     canonical_observed = Path(f"{work}/incoming/track.flac")
     inventory = MetadataObservationInventory(
         (),
-        (
-            DiscoveryDiagnostic(canonical_observed, OSError("prefix differs")),
-        ),
+        (DiscoveryDiagnostic(canonical_observed, OSError("prefix differs")),),
     )
 
-    assert _format_inspection_coverage(inventory, noncanonical_source).endswith(
-        f"  {canonical_observed}\n    OSError: prefix differs"
+    report = _format_inspection_stderr(inventory, noncanonical_source)
+    assert report.diagnostics is not None
+    assert report.diagnostics.endswith(
+        f"│ {canonical_observed}\n│   OSError: prefix differs"
+    )
+
+
+def test_colored_spans_apply_after_protection_and_strip_to_plain_output():
+    failed = Path("/music/disc.flac")
+    discovery_error = OSError(
+        5,
+        "input/output error while reading sectors",
+        "/music/./disc.flac",
+        None,
+        "/storage/backup/disc.flac",
+    )
+    metadata_error = ValueError("bad\nvalue \x1b[31m")
+    inventory = MetadataObservationInventory(
+        (
+            MetadataObservationOccurrence(
+                failed, AudioFileObservationFailure(failed, metadata_error)
+            ),
+        ),
+        (DiscoveryDiagnostic(Path("/music/disc.flac"), discovery_error),),
+    )
+    source = Path("/music")
+
+    plain = _format_inspection_stderr(inventory, source)
+    colored = _format_inspection_stderr(inventory, source, color=True)
+
+    assert colored.coverage != plain.coverage
+    assert colored.diagnostics is not None and plain.diagnostics is not None
+    assert ANSI_SGR.sub("", colored.coverage) == plain.coverage
+    assert ANSI_SGR.sub("", colored.diagnostics) == plain.diagnostics
+
+    # labels and indentation stay unstyled; glyphs, values, explanations and
+    # headings each carry their own attribute with an individual reset
+    assert (
+        "Files discovered: \x1b[1m1\x1b[0m   Metadata observed: \x1b[1m0\x1b[0m"
+        in colored.coverage
+    )
+    assert (
+        "\x1b[1;91mDiscovery errors\x1b[0m\n\x1b[91m│\x1b[0m\n" in colored.diagnostics
+    )
+    assert (
+        "\x1b[1;91mMetadata failures\x1b[0m\n\x1b[91m│\x1b[0m\n" in colored.diagnostics
+    )
+    assert (
+        "\x1b[91m│\x1b[0m disc.flac\n"
+        "\x1b[91m│\x1b[0m   \x1b[2minput/output error while reading sectors (errno 5)\x1b[0m\n"
+        "\x1b[91m│\x1b[0m   \x1b[2mError filename:\x1b[0m /music/./disc.flac\n"
+        "\x1b[91m│\x1b[0m   \x1b[2mSecond error filename:\x1b[0m /storage/backup/disc.flac"
+        in colored.diagnostics
+    )
+    assert (
+        '\x1b[91m│\x1b[0m   \x1b[2mValueError: "bad\\nvalue \\x1b[31m"\x1b[0m'
+        in colored.diagnostics
+    )
+    assert "\x1b[31m" not in colored.diagnostics
+
+    # every generated escape is either an opening SGR attribute or one reset
+    # belonging to exactly one styled span
+    tokens = re.findall(r"\x1b\[[0-9;]*m", colored.coverage + colored.diagnostics)
+    openings = [token for token in tokens if token != "\x1b[0m"]
+    resets = [token for token in tokens if token == "\x1b[0m"]
+    assert set(openings) <= {"\x1b[1m", "\x1b[2m", "\x1b[91m", "\x1b[1;91m"}
+    assert len(openings) == len(resets)
+    assert (
+        re.sub(r"\x1b\[[0-9;]+m[^\x1b]*\x1b\[0m", "SPAN", colored.diagnostics).find(
+            "\x1b"
+        )
+        == -1
     )
