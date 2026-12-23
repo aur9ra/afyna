@@ -1,17 +1,26 @@
 # SPDX-License-Identifier: MPL-2.0
 
-"""Interpret inspection arguments and format captured coverage and diagnostics.
+"""Interpret inspection arguments, format reports, and run static inspection.
 
-Formatted reports are returned without being emitted.
+Formatting returns text without emitting it; inspection execution writes the
+prepared reports to stderr and stdout.
 """
 
 import argparse
+import os
+import sys
 import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 
+from .album_grouping_report import format_album_grouping_report
 from .audio.observation import AudioFileObservationFailure
-from .metadata_inventory import MetadataObservationInventory
+from .discovery import discover_files
+from .inventory_grouping import propose_album_groupings_from_vorbis_comment_inventory
+from .metadata_inventory import (
+    MetadataObservationInventory,
+    observe_metadata_inventory,
+)
 
 
 def _parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
@@ -180,3 +189,23 @@ def _format_inspection_coverage(
                 lines.extend(("", diagnostic))
             first_section = False
     return "\n".join(lines)
+
+
+def _run_inspection(argv: Sequence[str]) -> int:
+    """Run one read-only static inspection and return its status."""
+    arguments = _parse_arguments(argv)
+    source: Path = arguments.source
+    discovery_inventory = discover_files(source)
+    metadata_inventory = observe_metadata_inventory(discovery_inventory)
+    grouping = propose_album_groupings_from_vorbis_comment_inventory(
+        metadata_inventory
+    )
+    coverage_report = _format_inspection_coverage(metadata_inventory, source)
+    grouping_report = format_album_grouping_report(
+        grouping.grouping_result,
+        extended=arguments.report_mode == "extended",
+        color=sys.stdout.isatty() and not os.environ.get("NO_COLOR"),
+    )
+    sys.stderr.write(coverage_report + "\n")
+    sys.stdout.write(grouping_report + "\n")
+    return 1 if metadata_inventory.discovery_errors else 0
