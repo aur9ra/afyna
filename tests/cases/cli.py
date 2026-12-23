@@ -5,6 +5,8 @@
 import re
 from pathlib import Path
 
+import pytest
+
 from afyna import (
     AudioFileMetadataEntry,
     AudioFileObservation,
@@ -13,9 +15,18 @@ from afyna import (
     MetadataObservationInventory,
     MetadataObservationOccurrence,
 )
-from afyna.cli import _format_inspection_stderr
+from afyna.cli import (
+    _assemble_inspection_stderr,
+    _format_elapsed,
+    _prepare_inspection_stderr,
+)
 
 ANSI_SGR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _format(inventory, source, elapsed=0.0, *, color=False):
+    prepared = _prepare_inspection_stderr(inventory, source, color=color)
+    return _assemble_inspection_stderr(prepared, elapsed, color=color)
 
 
 def _framed(*coverage_lines: str) -> str:
@@ -30,9 +41,11 @@ def _diagnostic_block(*lines: str) -> str:
 def test_empty_inventory_shows_both_primary_zero_counts():
     inventory = MetadataObservationInventory((), ())
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
-    assert report.coverage == _framed("Files discovered: 0   Metadata observed: 0")
+    assert report.coverage == _framed(
+        "Files discovered: 0   Metadata observed: 0", "Elapsed: 00:00:00"
+    )
     assert report.diagnostics is None
 
 
@@ -54,9 +67,11 @@ def test_all_success_counts_populated_absent_and_empty_metadata():
         (),
     )
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
-    assert report.coverage == _framed("Files discovered: 3   Metadata observed: 3")
+    assert report.coverage == _framed(
+        "Files discovered: 3   Metadata observed: 3", "Elapsed: 00:00:00"
+    )
     assert report.diagnostics is None
 
 
@@ -64,11 +79,12 @@ def test_unattempted_occurrence_needs_no_diagnostic_or_separator():
     occurrence = MetadataObservationOccurrence(Path("/music/skipped.flac"), None)
     inventory = MetadataObservationInventory((occurrence,), ())
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
     assert report.coverage == _framed(
         "Files discovered: 1   Metadata observed: 0",
         "Not attempted: 1",
+        "Elapsed: 00:00:00",
     )
     assert report.diagnostics is None
 
@@ -80,11 +96,12 @@ def test_metadata_failure_alone_shows_its_count_and_diagnostic():
     )
     inventory = MetadataObservationInventory((failure,), ())
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
     assert report.coverage == _framed(
         "Files discovered: 1   Metadata observed: 0",
         "Metadata failures: 1",
+        "Elapsed: 00:00:00",
     )
     rule = "─" * len("Files discovered: 1   Metadata observed: 0")
     assert report.diagnostics == (
@@ -101,11 +118,12 @@ def test_discovery_error_alone_does_not_add_a_discovered_occurrence():
         (), (DiscoveryDiagnostic(path, PermissionError("access denied")),)
     )
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
     assert report.coverage == _framed(
         "Files discovered: 0   Metadata observed: 0",
         "Discovery errors: 1",
+        "Elapsed: 00:00:00",
     )
     rule = "─" * len("Files discovered: 0   Metadata observed: 0")
     assert report.diagnostics == (
@@ -152,11 +170,12 @@ def test_mixed_coverage_preserves_order_multiplicity_and_dense_layout():
         ),
     )
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
     assert report.coverage == _framed(
         "Files discovered: 6   Metadata observed: 2",
         "Metadata failures: 3   Not attempted: 1   Discovery errors: 3",
+        "Elapsed: 00:00:00",
     )
     rule = "─" * max(
         len("Files discovered: 6   Metadata observed: 2"),
@@ -193,7 +212,7 @@ def test_distinct_filesystem_filenames_preserve_spelling_and_position():
     )
     inventory = MetadataObservationInventory((), (DiscoveryDiagnostic(path, error),))
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
     assert report.diagnostics is not None
     assert report.diagnostics.endswith(
@@ -211,7 +230,7 @@ def test_filesystem_error_keeps_second_operand_matching_observed_path():
     )
     inventory = MetadataObservationInventory((), (DiscoveryDiagnostic(path, error),))
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
     assert report.diagnostics is not None
     assert report.diagnostics.endswith(
@@ -238,7 +257,7 @@ def test_primary_filename_redundancy_compares_retained_observed_pathname():
         ),
     )
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
     assert report.diagnostics is not None
     assert report.diagnostics.endswith(
@@ -259,7 +278,7 @@ def test_structured_filesystem_error_preserves_custom_string_details():
     error = ArchiveError(5, "cannot read archive", str(path))
     inventory = MetadataObservationInventory((), (DiscoveryDiagnostic(path, error),))
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
     assert report.diagnostics is not None
     assert report.diagnostics.endswith(
@@ -292,8 +311,8 @@ def test_unsafe_content_is_escaped_and_distinguished_from_literal_escapes():
         '│   ValueError: "bad\\\\r\\\\u2028\\\\x1b[2J\\\\x9b2J"'
     )
 
-    plain = _format_inspection_stderr(inventory, Path("/music"))
-    colored = _format_inspection_stderr(inventory, Path("/music"), color=True)
+    plain = _format(inventory, Path("/music"))
+    colored = _format(inventory, Path("/music"), color=True)
 
     assert plain.diagnostics is not None and plain.diagnostics.endswith(expected_tail)
     assert colored.diagnostics is not None
@@ -312,7 +331,7 @@ def test_boundary_whitespace_and_literal_quotes_do_not_collide():
         ),
     )
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
     assert report.diagnostics is not None
     assert report.diagnostics.endswith(
@@ -331,19 +350,21 @@ def test_larger_counts_use_comma_separators():
         (occurrence,) * 10_932 + (unattempted,) * 1_548, ()
     )
 
-    report = _format_inspection_stderr(inventory, Path("/music"))
+    report = _format(inventory, Path("/music"))
 
     assert report.coverage == _framed(
         "Files discovered: 12,480   Metadata observed: 10,932",
         "Not attempted: 1,548",
+        "Elapsed: 00:00:00",
     )
 
-    colored = _format_inspection_stderr(inventory, Path("/music"), color=True)
+    colored = _format(inventory, Path("/music"), color=True)
     rule = "─" * len("Files discovered: 12,480   Metadata observed: 10,932")
     assert colored.coverage == (
         f"\x1b[2m{rule}\x1b[0m\n"
         "Files discovered: 12,480   Metadata observed: \x1b[32m10,932\x1b[0m\n"
         "Not attempted: \x1b[33m1,548\x1b[0m\n"
+        "Elapsed: \x1b[2m00:00:00\x1b[0m\n"
         f"\x1b[2m{rule}\x1b[0m"
     )
     assert ANSI_SGR.sub("", colored.coverage) == report.coverage
@@ -370,14 +391,16 @@ def test_every_rule_uses_longest_unstyled_coverage_line_width():
         ),
     )
 
-    plain = _format_inspection_stderr(inventory, Path("/music"))
-    colored = _format_inspection_stderr(inventory, Path("/music"), color=True)
+    plain = _format(inventory, Path("/music"), 3661.4)
+    colored = _format(inventory, Path("/music"), 3661.4, color=True)
 
     supplementary = "Metadata failures: 12   Not attempted: 3   Discovery errors: 4"
     width = len(supplementary)
     rule = "─" * width
     assert plain.coverage == _framed(
-        "Files discovered: 15   Metadata observed: 0", supplementary
+        "Files discovered: 15   Metadata observed: 0",
+        supplementary,
+        "Elapsed: 01:01:01",
     )
     assert plain.diagnostics is not None
     assert plain.diagnostics.startswith(f"{rule}\nDiscovery errors\n│ blocked-0\n")
@@ -400,11 +423,12 @@ def test_source_display_uses_dot_and_falls_back_at_component_boundary():
         ),
     )
 
-    report = _format_inspection_stderr(inventory, source)
+    report = _format(inventory, source)
 
     assert report.coverage == _framed(
         "Files discovered: 0   Metadata observed: 0",
         "Discovery errors: 2",
+        "Elapsed: 00:00:00",
     )
     assert report.diagnostics is not None
     assert report.diagnostics.endswith(
@@ -436,7 +460,7 @@ def test_noncanonical_paths_preserve_parent_dotdot_and_symlink_spelling(
         (),
     )
 
-    report = _format_inspection_stderr(inventory, source)
+    report = _format(inventory, source)
     assert report.diagnostics is not None
     assert report.diagnostics.endswith(
         "│ ../incoming/track.flac\n│   ValueError: failed"
@@ -449,7 +473,7 @@ def test_noncanonical_paths_preserve_parent_dotdot_and_symlink_spelling(
         (DiscoveryDiagnostic(canonical_observed, OSError("prefix differs")),),
     )
 
-    report = _format_inspection_stderr(inventory, noncanonical_source)
+    report = _format(inventory, noncanonical_source)
     assert report.diagnostics is not None
     assert report.diagnostics.endswith(
         f"│ {canonical_observed}\n│   OSError: prefix differs"
@@ -476,8 +500,8 @@ def test_colored_spans_apply_after_protection_and_strip_to_plain_output():
     )
     source = Path("/music")
 
-    plain = _format_inspection_stderr(inventory, source)
-    colored = _format_inspection_stderr(inventory, source, color=True)
+    plain = _format(inventory, source)
+    colored = _format(inventory, source, color=True)
 
     assert colored.coverage != plain.coverage
     assert colored.diagnostics is not None and plain.diagnostics is not None
@@ -543,14 +567,15 @@ def test_colored_coverage_assigns_foregrounds_to_nonzero_counts_only():
     )
     source = Path("/music")
 
-    plain = _format_inspection_stderr(inventory, source)
-    colored = _format_inspection_stderr(inventory, source, color=True)
+    plain = _format(inventory, source)
+    colored = _format(inventory, source, color=True)
 
     rule = "─" * len("Metadata failures: 2   Not attempted: 1   Discovery errors: 3")
     assert plain.coverage == (
         f"{rule}\n"
         "Files discovered: 4   Metadata observed: 1\n"
         "Metadata failures: 2   Not attempted: 1   Discovery errors: 3\n"
+        "Elapsed: 00:00:00\n"
         f"{rule}"
     )
     assert colored.coverage == (
@@ -559,6 +584,7 @@ def test_colored_coverage_assigns_foregrounds_to_nonzero_counts_only():
         "Metadata failures: \x1b[91m2\x1b[0m   "
         "Not attempted: \x1b[33m1\x1b[0m   "
         "Discovery errors: \x1b[91m3\x1b[0m\n"
+        "Elapsed: \x1b[2m00:00:00\x1b[0m\n"
         f"\x1b[2m{rule}\x1b[0m"
     )
     assert ANSI_SGR.sub("", colored.coverage) == plain.coverage
@@ -566,19 +592,18 @@ def test_colored_coverage_assigns_foregrounds_to_nonzero_counts_only():
 
 
 def test_colored_coverage_leaves_zero_counts_and_discovered_count_unstyled():
-    empty = _format_inspection_stderr(
-        MetadataObservationInventory((), ()), Path("/music"), color=True
-    )
+    empty = _format(MetadataObservationInventory((), ()), Path("/music"), color=True)
     rule = "─" * len("Files discovered: 0   Metadata observed: 0")
     assert empty.coverage == (
         f"\x1b[2m{rule}\x1b[0m\n"
         "Files discovered: 0   Metadata observed: 0\n"
+        "Elapsed: \x1b[2m00:00:00\x1b[0m\n"
         f"\x1b[2m{rule}\x1b[0m"
     )
     assert empty.diagnostics is None
 
     unattempted = MetadataObservationOccurrence(Path("/music/notes.txt"), None)
-    skipped = _format_inspection_stderr(
+    skipped = _format(
         MetadataObservationInventory((unattempted,), ()),
         Path("/music"),
         color=True,
@@ -587,8 +612,56 @@ def test_colored_coverage_leaves_zero_counts_and_discovered_count_unstyled():
         f"\x1b[2m{rule}\x1b[0m\n"
         "Files discovered: 1   Metadata observed: 0\n"
         "Not attempted: \x1b[33m1\x1b[0m\n"
+        "Elapsed: \x1b[2m00:00:00\x1b[0m\n"
         f"\x1b[2m{rule}\x1b[0m"
     )
     assert ANSI_SGR.sub("", skipped.coverage) == (
-        f"{rule}\nFiles discovered: 1   Metadata observed: 0\nNot attempted: 1\n{rule}"
+        f"{rule}\nFiles discovered: 1   Metadata observed: 0\n"
+        f"Not attempted: 1\nElapsed: 00:00:00\n{rule}"
     )
+
+
+@pytest.mark.parametrize(
+    ("duration", "expected"),
+    (
+        (0.0, "00:00:00"),
+        (0.49, "00:00:00"),
+        (0.5, "00:00:01"),
+        (0.49999999999999994, "00:00:00"),
+        (2.5, "00:00:03"),
+        (59.4, "00:00:59"),
+        (59.5, "00:01:00"),
+        (3599.5, "01:00:00"),
+        (86399.4, "23:59:59"),
+        (86399.5, "24:00:00"),
+        (25 * 3600 + 1, "25:00:01"),
+        (12345 * 3600 + 12 * 60 + 34, "12345:12:34"),
+    ),
+)
+def test_format_elapsed_rounds_half_up_with_unbounded_hours(duration, expected):
+    assert _format_elapsed(duration) == f"Elapsed: {expected}"
+    assert _format_elapsed(duration, color=True) == f"Elapsed: \x1b[2m{expected}\x1b[0m"
+
+
+def test_elapsed_line_sits_inside_rules_after_counts_even_when_widest():
+    inventory = MetadataObservationInventory((), ())
+    prepared = _prepare_inspection_stderr(inventory, Path("/music"))
+
+    # 28-digit hour field makes the elapsed line wider than the primary count line
+    hours = 10**27
+    huge_hours = _assemble_inspection_stderr(prepared, hours * 3600)
+    huge_elapsed = f"Elapsed: {hours:02d}:00:00"
+    huge_rule = "─" * len(huge_elapsed)
+    assert huge_hours.coverage == (
+        f"{huge_rule}\n"
+        "Files discovered: 0   Metadata observed: 0\n"
+        f"{huge_elapsed}\n"
+        f"{huge_rule}"
+    )
+
+    colored = _assemble_inspection_stderr(prepared, 3661.5, color=True)
+    plain = _assemble_inspection_stderr(prepared, 3661.5)
+    assert plain.coverage == _framed(
+        "Files discovered: 0   Metadata observed: 0", "Elapsed: 01:01:02"
+    )
+    assert ANSI_SGR.sub("", colored.coverage) == plain.coverage

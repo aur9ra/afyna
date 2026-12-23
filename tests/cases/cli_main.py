@@ -5,6 +5,7 @@
 import contextlib
 import io
 import os
+import re
 import select
 import shutil
 import signal
@@ -105,7 +106,9 @@ def test_main_uses_process_argv_and_completes_delivery_beyond_ordering_flushes(
 
     assert stderr.value.startswith("─")
     assert "Not attempted: 1" in stderr.value
+    assert re.search(r"(?m)^Elapsed: \d{2,}:\d{2}:\d{2}$", stderr.value)
     assert stdout.value.startswith("Album grouping\n")
+    assert "Elapsed:" not in stdout.value
     # clean _run_inspection flushes stderr once and leaves stdout unflushed
     assert stderr.flush_attempts == 2
     assert stdout.flush_attempts == 1
@@ -121,7 +124,9 @@ def test_main_with_diagnostics_completes_final_stderr_flush(tmp_path, monkeypatc
     assert cli.main() == 1
 
     assert "Discovery errors" in stderr.value
+    assert re.search(r"(?m)^Elapsed: \d{2,}:\d{2}:\d{2}$", stderr.value)
     assert stdout.value.startswith("Album grouping\n")
+    assert "Elapsed:" not in stdout.value
     assert stderr.flush_attempts == 2
     assert stdout.flush_attempts == 2
 
@@ -407,8 +412,14 @@ def test_subprocess_ordinary_inspection_preserves_reports_and_statuses(tmp_path)
     empty.mkdir()
     result = _completed_cli(["inspect", str(empty)])
     assert result.returncode == 0
-    assert b"Files discovered: 0   Metadata observed: 0" in result.stderr
+    assert re.search(
+        r"Files discovered: 0   Metadata observed: 0\n"
+        r"Elapsed: \d{2,}:\d{2}:\d{2}\n"
+        r"─+\n",
+        result.stderr.decode(),
+    )
     assert result.stdout.startswith(b"Album grouping\n")
+    assert b"Elapsed:" not in result.stdout
     _assert_no_shutdown_noise(result.stderr)
 
     partial = tmp_path / "partial"
@@ -417,6 +428,7 @@ def test_subprocess_ordinary_inspection_preserves_reports_and_statuses(tmp_path)
     result = _completed_cli(["inspect", str(partial)])
     assert result.returncode == 1
     assert b"Discovery errors: 1" in result.stderr
+    assert b"Elapsed: " in result.stderr
     assert b"Discovery errors\n" in result.stderr
     assert result.stdout.startswith(b"Album grouping\n")
     _assert_no_shutdown_noise(result.stderr)
@@ -428,6 +440,7 @@ def test_subprocess_ordinary_inspection_preserves_reports_and_statuses(tmp_path)
     result = _completed_cli(["inspect", str(metadata_only)])
     assert result.returncode == 0
     assert b"Metadata failures: 1" in result.stderr
+    assert b"Elapsed: " in result.stderr
     assert b"Discovery errors" not in result.stderr
     assert b"Album grouping\n" in result.stdout
     _assert_no_shutdown_noise(result.stderr)
@@ -440,6 +453,7 @@ def test_subprocess_help_and_usage_match_ordinary_parser_output():
         assert result.returncode == expected_status == 0
         assert result.stdout.decode() == expected_out
         assert result.stderr.decode() == expected_err == ""
+        assert b"Elapsed:" not in result.stdout
         _assert_no_shutdown_noise(result.stderr)
 
     for args in (["inspect"], ["inspect", "--bogus", "source"], ["inspect", ""]):
@@ -449,6 +463,7 @@ def test_subprocess_help_and_usage_match_ordinary_parser_output():
         assert result.stdout.decode() == expected_out == ""
         assert result.stderr.decode() == expected_err
         assert "error:" in result.stderr.decode()
+        assert b"Elapsed:" not in result.stderr
 
 
 @pytest.mark.parametrize("unbuffered", (False, True), ids=("buffered", "direct"))

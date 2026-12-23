@@ -8,8 +8,10 @@ prepared reports to stderr and stdout.
 
 import argparse
 import errno
+import math
 import os
 import sys
+import time
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -185,14 +187,21 @@ def _format_count_fields(
     return "   ".join(rendered)
 
 
-def _format_inspection_stderr(
+@dataclass(frozen=True)
+class _PreparedInspectionStderr:
+    plain_count_lines: tuple[str, ...]
+    count_lines: tuple[str, ...]
+    diagnostic_sections: tuple[tuple[str, tuple[str, ...]], ...]
+
+
+def _prepare_inspection_stderr(
     inventory: MetadataObservationInventory, source: Path, *, color: bool = False
-) -> _InspectionStderr:
-    """Format ruled coverage and optional diagnostics without emitting them."""
-    discovery_diagnostics = [
+) -> _PreparedInspectionStderr:
+    """Prepare count lines and diagnostic sections without final coverage rules."""
+    discovery_diagnostics = tuple(
         _format_diagnostic(diagnostic.path, diagnostic.error, source, color=color)
         for diagnostic in inventory.discovery_errors
-    ]
+    )
     metadata_diagnostics = []
     observed = failures = not_attempted = 0
     for occurrence in inventory.occurrences:
@@ -220,32 +229,69 @@ def _format_inspection_stderr(
         )
         if count
     )
-    plain_coverage_lines = [_format_count_fields(primary_fields, color=False)]
-    coverage_lines = [_format_count_fields(primary_fields, color=color)]
+    plain_count_lines = [_format_count_fields(primary_fields, color=False)]
+    count_lines = [_format_count_fields(primary_fields, color=color)]
     if supplementary_fields:
-        plain_coverage_lines.append(
+        plain_count_lines.append(
             _format_count_fields(supplementary_fields, color=False)
         )
-        coverage_lines.append(_format_count_fields(supplementary_fields, color=color))
-    rule = _style("─" * max(len(line) for line in plain_coverage_lines), "2", color)
-    coverage = "\n".join((rule, *coverage_lines, rule))
+        count_lines.append(_format_count_fields(supplementary_fields, color=color))
 
-    sections = [
-        (heading, diagnostics)
+    sections = tuple(
+        (_style(heading, "1;91", color), diagnostics)
         for heading, diagnostics in (
             ("Discovery errors", discovery_diagnostics),
-            ("Metadata failures", metadata_diagnostics),
+            ("Metadata failures", tuple(metadata_diagnostics)),
         )
         if diagnostics
-    ]
-    if not sections:
+    )
+    return _PreparedInspectionStderr(
+        plain_count_lines=tuple(plain_count_lines),
+        count_lines=tuple(count_lines),
+        diagnostic_sections=sections,
+    )
+
+
+def _format_elapsed(duration_seconds: float, *, color: bool = False) -> str:
+    """Format a non-negative duration rounded to the nearest second, half up."""
+    whole_seconds = math.floor(duration_seconds)
+    # floor plus fractional comparison avoids float addition rounding up a
+    # representable value just below an exact half-second tie
+    if duration_seconds - whole_seconds >= 0.5:
+        whole_seconds += 1
+    hours, remainder = divmod(whole_seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    value = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+    return f"Elapsed: {_style(value, '2', color)}"
+
+
+def _assemble_inspection_stderr(
+    prepared: _PreparedInspectionStderr,
+    elapsed_seconds: float,
+    *,
+    color: bool = False,
+) -> _InspectionStderr:
+    """Assemble ruled coverage with elapsed time and optional diagnostics."""
+    plain_elapsed = _format_elapsed(elapsed_seconds, color=False)
+    rule_width = max(len(line) for line in (*prepared.plain_count_lines, plain_elapsed))
+    rule = _style("─" * rule_width, "2", color)
+    coverage = "\n".join(
+        (
+            rule,
+            *prepared.count_lines,
+            _format_elapsed(elapsed_seconds, color=color),
+            rule,
+        )
+    )
+
+    if not prepared.diagnostic_sections:
         return _InspectionStderr(coverage=coverage, diagnostics=None)
 
     diagnostic_lines = [rule]
-    for index, (heading, diagnostics) in enumerate(sections):
+    for index, (heading, diagnostics) in enumerate(prepared.diagnostic_sections):
         if index:
             diagnostic_lines.append("")
-        diagnostic_lines.append(_style(heading, "1;91", color))
+        diagnostic_lines.append(heading)
         for diagnostic in diagnostics:
             diagnostic_lines.extend(diagnostic.split("\n"))
     return _InspectionStderr(coverage=coverage, diagnostics="\n".join(diagnostic_lines))
@@ -255,18 +301,30 @@ def _run_inspection(argv: Sequence[str]) -> int:
     """Run one read-only static inspection and return its status."""
     arguments = _parse_arguments(argv)
     source: Path = arguments.source
+    extended = arguments.report_mode == "extended"
+    stderr_color = sys.stderr.isatty() and not os.environ.get("NO_COLOR")
+    stdout_color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+
+    started_at = time.monotonic()
     discovery_inventory = discover_files(source)
     metadata_inventory = observe_metadata_inventory(discovery_inventory)
     grouping = propose_album_groupings_from_vorbis_comment_inventory(metadata_inventory)
-    stderr_report = _format_inspection_stderr(
-        metadata_inventory,
-        source,
-        color=sys.stderr.isatty() and not os.environ.get("NO_COLOR"),
-    )
     grouping_report = format_album_grouping_report(
         grouping.grouping_result,
-        extended=arguments.report_mode == "extended",
-        color=sys.stdout.isatty() and not os.environ.get("NO_COLOR"),
+        extended=extended,
+        color=stdout_color,
+    )
+    prepared_stderr = _prepare_inspection_stderr(
+        metadata_inventory,
+        source,
+        color=stderr_color,
+    )
+    elapsed_seconds = time.monotonic() - started_at
+
+    stderr_report = _assemble_inspection_stderr(
+        prepared_stderr,
+        elapsed_seconds,
+        color=stderr_color,
     )
     sys.stderr.write(stderr_report.coverage + "\n")
     sys.stderr.flush()

@@ -87,6 +87,8 @@ def test_real_mixed_source_emits_coverage_and_compact_grouping(tmp_path, capsys)
     assert captured.err.startswith("─")
     assert "Files discovered: 4   Metadata observed: 2" in captured.err
     assert "Metadata failures: 1   Not attempted: 1" in captured.err
+    assert re.search(r"(?m)^Elapsed: \d{2,}:\d{2}:\d{2}$", captured.err)
+    assert "Elapsed:" not in captured.out
     assert "\nMetadata failures\n│ bad.flac\n" in captured.err
     assert captured.out.startswith("Album grouping\n")
     assert "1 candidate - 1 proposed, 0 unresolved" in captured.out
@@ -120,7 +122,10 @@ def test_partial_discovery_retains_work_emits_both_and_returns_one(tmp_path, cap
     assert "Album grouping" not in captured.err
 
 
-def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(tmp_path, capsys):
+def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(cli.time, "monotonic", iter([10.0, 10.0, 20.0, 23.5]).__next__)
     empty = tmp_path / "empty"
     empty.mkdir()
 
@@ -130,7 +135,8 @@ def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(tmp_path, 
     rule = "─" * len("Files discovered: 0   Metadata observed: 0")
     assert empty_status == 0
     assert empty_captured.err == (
-        f"{rule}\nFiles discovered: 0   Metadata observed: 0\n{rule}\n"
+        f"{rule}\nFiles discovered: 0   Metadata observed: 0\n"
+        f"Elapsed: 00:00:00\n{rule}\n"
     )
     assert empty_captured.out == (
         "Album grouping\n"
@@ -150,6 +156,7 @@ def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(tmp_path, 
         f"{rule}\n"
         "Files discovered: 0   Metadata observed: 0\n"
         "Discovery errors: 1\n"
+        "Elapsed: 00:00:04\n"
         f"{rule}\n"
         f"{rule}\n"
         "Discovery errors\n"
@@ -173,6 +180,7 @@ def test_unattempted_only_source_emits_no_diagnostic_block(tmp_path, capsys):
     assert captured.err.count("─") == 2 * len(
         "Files discovered: 1   Metadata observed: 0"
     )
+    assert re.search(r"\nElapsed: \d{2,}:\d{2}:\d{2}\n", captured.err)
 
 
 def test_execution_hands_off_original_evidence_and_preserves_multiplicity(
@@ -310,6 +318,7 @@ def test_clean_writes_and_flushes_cover_stderr_then_stdout_without_final_flush(
     monkeypatch.setattr(cli.sys, "stdout", stdout)
     monkeypatch.setattr(cli.sys, "stderr", stderr)
     monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(cli.time, "monotonic", iter([0.0, 0.0]).__next__)
 
     status = cli._run_inspection(["inspect", str(tmp_path)])
 
@@ -325,6 +334,7 @@ def test_clean_writes_and_flushes_cover_stderr_then_stdout_without_final_flush(
         f"{rule}\n"
         "Files discovered: 1   Metadata observed: 0\n"
         "Not attempted: 1\n"
+        "Elapsed: 00:00:00\n"
         f"{rule}\n"
     ]
     assert len(stdout.writes) == 1
@@ -344,6 +354,7 @@ def test_diagnostics_flush_stdout_before_final_stderr_write(
     monkeypatch.setattr(cli.sys, "stdout", stdout)
     monkeypatch.setattr(cli.sys, "stderr", stderr)
     monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(cli.time, "monotonic", iter([0.0, 59.5]).__next__)
 
     status = cli._run_inspection(["inspect", str(tmp_path / "missing")])
 
@@ -362,6 +373,7 @@ def test_diagnostics_flush_stdout_before_final_stderr_write(
         f"{rule}\n"
         "Files discovered: 0   Metadata observed: 0\n"
         "Discovery errors: 1\n"
+        "Elapsed: 00:01:00\n"
         f"{rule}\n"
     )
     assert stderr.writes[1] == (
@@ -398,6 +410,7 @@ def test_shared_buffered_pipe_receives_coverage_grouping_diagnostics_order(
     try:
         monkeypatch.setattr(cli.sys, "stdout", stdout)
         monkeypatch.setattr(cli.sys, "stderr", stderr)
+        monkeypatch.setattr(cli.time, "monotonic", iter([0.0, 0.0]).__next__)
 
         status = cli._run_inspection(["inspect", str(tmp_path / "missing")])
     finally:
@@ -414,6 +427,7 @@ def test_shared_buffered_pipe_receives_coverage_grouping_diagnostics_order(
         f"{rule}\n"
         "Files discovered: 0   Metadata observed: 0\n"
         "Discovery errors: 1\n"
+        "Elapsed: 00:00:00\n"
         f"{rule}\n"
         "Album grouping\n"
         "0 candidates - 0 proposed, 0 unresolved\n"
@@ -503,11 +517,21 @@ def test_stream_colors_follow_their_own_terminal_and_no_color(
     assert status == 1
     assert ("\x1b[" in stdout.value) is stdout_color
     assert ("\x1b[" in stderr.value) is stderr_color
+    assert "Elapsed:" not in stdout.value
+    if stderr_color:
+        assert re.search(
+            r"(?m)^Elapsed: \x1b\[2m\d{2,}:\d{2}:\d{2}\x1b\[0m$", stderr.value
+        )
+    else:
+        assert re.search(r"(?m)^Elapsed: \d{2,}:\d{2}:\d{2}$", stderr.value)
 
 
 def test_colored_streams_strip_to_exact_plain_stream_output(tmp_path, monkeypatch):
     source = tmp_path / "missing"
     monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(
+        cli.time, "monotonic", iter([100.0, 100.25, 200.0, 200.25]).__next__
+    )
 
     plain_out = _Stream(isatty=False)
     plain_err = _Stream(isatty=False)
@@ -527,9 +551,17 @@ def test_colored_streams_strip_to_exact_plain_stream_output(tmp_path, monkeypatc
     assert "\x1b[" in color_out.value and "\x1b[" in color_err.value
 
 
-@pytest.mark.parametrize("failing_stage", ("stderr", "grouping"))
+@pytest.mark.parametrize(
+    ("failing_stage", "target"),
+    (
+        ("stderr", "_prepare_inspection_stderr"),
+        ("grouping", "format_album_grouping_report"),
+        ("observation", "observe_metadata_inventory"),
+        ("grouping_inventory", "propose_album_groupings_from_vorbis_comment_inventory"),
+    ),
+)
 def test_report_preparation_failure_propagates_without_emission(
-    tmp_path, monkeypatch, failing_stage
+    tmp_path, monkeypatch, failing_stage, target
 ):
     stdout = _Stream()
     stderr = _Stream()
@@ -540,12 +572,12 @@ def test_report_preparation_failure_propagates_without_emission(
     def failing_format(*args, **kwargs):
         raise failure
 
-    target = (
-        "_format_inspection_stderr"
-        if failing_stage == "stderr"
-        else "format_album_grouping_report"
-    )
+    def forbidden_assembly(*args, **kwargs):
+        raise AssertionError("elapsed formatting or coverage assembly ran")
+
     monkeypatch.setattr(cli, target, failing_format)
+    monkeypatch.setattr(cli, "_assemble_inspection_stderr", forbidden_assembly)
+    monkeypatch.setattr(cli, "_format_elapsed", forbidden_assembly)
 
     with pytest.raises(RuntimeError) as raised:
         cli._run_inspection(["inspect", str(tmp_path)])
@@ -580,3 +612,150 @@ def test_discovery_failures_and_interruptions_propagate_without_emission(
     assert stderr.writes == []
     assert stdout.flushes == 0 and stderr.flushes == 0
     assert stdout.value == stderr.value == ""
+
+
+def test_monotonic_interval_boundaries_cover_work_and_preparation_only(monkeypatch):
+    path = Path("/work/source/track.flac")
+    discovery_inventory = FileDiscoveryInventory(files=[path])
+    observation = AudioFileObservation(path, ())
+    occurrence = MetadataObservationOccurrence(path, observation)
+    metadata_inventory = MetadataObservationInventory((occurrence,), ())
+
+    now = 1000.0
+    read_stages: list[tuple[str, float]] = []
+    stage = "pre_discovery"
+    events: list[str] = []
+
+    def fake_monotonic() -> float:
+        read_stages.append((stage, now))
+        return now
+
+    class TimingStream(_Stream):
+        def isatty(self) -> bool:
+            nonlocal now
+            now += 50.0  # setup time must not leak into the measured interval
+            events.append(f"isatty:{self._name}")
+            return super().isatty()
+
+        def write(self, text: str) -> int:
+            events.append(f"write:{self._name}")
+            assert stage == "emit"
+            return super().write(text)
+
+        def flush(self) -> None:
+            events.append(f"flush:{self._name}")
+            assert stage == "emit"
+            super().flush()
+
+    source = Path("/work/source")
+    stdout = TimingStream(isatty=False, name="stdout")
+    stderr = TimingStream(isatty=True, name="stderr")
+    monkeypatch.setattr(cli.sys, "stdout", stdout)
+    monkeypatch.setattr(cli.sys, "stderr", stderr)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setattr(cli.time, "monotonic", fake_monotonic)
+
+    real_parse = cli._parse_arguments
+
+    def tracked_parse(argv):
+        nonlocal now
+        assert read_stages == []
+        parsed = real_parse(argv)
+        assert parsed.source == source
+        now += 30.0  # argument and source interpretation before clock start
+        events.append("parse")
+        return parsed
+
+    monkeypatch.setattr(cli, "_parse_arguments", tracked_parse)
+
+    def fake_discover(source_directory):
+        nonlocal now, stage
+        assert source_directory == source
+        assert len(read_stages) == 1
+        assert events == ["parse", "isatty:stderr", "isatty:stdout"]
+        stage = "discover"
+        now += 10.0
+        return discovery_inventory
+
+    def fake_observe(inventory):
+        nonlocal now, stage
+        assert inventory is discovery_inventory
+        assert len(read_stages) == 1 and stage == "discover"
+        stage = "observe"
+        now += 20.0
+        return metadata_inventory
+
+    original_grouping = cli.propose_album_groupings_from_vorbis_comment_inventory
+
+    def tracked_grouping(inventory):
+        nonlocal now, stage
+        assert inventory is metadata_inventory
+        assert len(read_stages) == 1 and stage == "observe"
+        stage = "grouping"
+        result = original_grouping(inventory)
+        now += 30.0
+        return result
+
+    original_grouping_format = cli.format_album_grouping_report
+    grouping_outputs: list[str] = []
+
+    def tracked_grouping_format(result, *, extended=False, color=False):
+        nonlocal now, stage
+        assert len(read_stages) == 1 and stage == "grouping"
+        assert extended is False and color is False
+        stage = "grouping_report"
+        formatted = original_grouping_format(result, extended=extended, color=color)
+        now += 40.0
+        grouping_outputs.append(formatted)
+        return formatted
+
+    original_prepare = cli._prepare_inspection_stderr
+
+    def tracked_prepare(inventory, source_dir, *, color=False):
+        nonlocal now, stage
+        assert inventory is metadata_inventory and source_dir == source
+        assert len(read_stages) == 1 and stage == "grouping_report"
+        assert color is True  # stderr is a tty and NO_COLOR is absent
+        stage = "stderr_prepare"
+        prepared = original_prepare(inventory, source_dir, color=color)
+        now += 50.0
+        return prepared
+
+    original_assemble = cli._assemble_inspection_stderr
+
+    def tracked_assemble(prepared, elapsed_seconds, *, color=False):
+        nonlocal stage
+        # clock must already be stopped before elapsed/coverage assembly
+        assert len(read_stages) == 2 and stage == "stderr_prepare"
+        assert elapsed_seconds == 150.0 and color is True
+        stage = "emit"
+        return original_assemble(prepared, elapsed_seconds, color=color)
+
+    original_format_elapsed = cli._format_elapsed
+
+    def tracked_format_elapsed(duration_seconds, *, color=False):
+        assert len(read_stages) == 2
+        return original_format_elapsed(duration_seconds, color=color)
+
+    monkeypatch.setattr(cli, "discover_files", fake_discover)
+    monkeypatch.setattr(cli, "observe_metadata_inventory", fake_observe)
+    monkeypatch.setattr(
+        cli, "propose_album_groupings_from_vorbis_comment_inventory", tracked_grouping
+    )
+    monkeypatch.setattr(cli, "format_album_grouping_report", tracked_grouping_format)
+    monkeypatch.setattr(cli, "_prepare_inspection_stderr", tracked_prepare)
+    monkeypatch.setattr(cli, "_assemble_inspection_stderr", tracked_assemble)
+    monkeypatch.setattr(cli, "_format_elapsed", tracked_format_elapsed)
+
+    status = cli._run_inspection(["inspect", str(source)])
+
+    assert status == 0
+    assert read_stages == [("pre_discovery", 1130.0), ("stderr_prepare", 1280.0)]
+    assert events[:3] == ["parse", "isatty:stderr", "isatty:stdout"]
+    assert events[3:] == [
+        "write:stderr",
+        "flush:stderr",
+        "write:stdout",
+    ]
+    assert "\nElapsed: \x1b[2m00:02:30\x1b[0m\n" in stderr.value
+    assert stdout.value == grouping_outputs[0] + "\n"
