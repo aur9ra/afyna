@@ -152,11 +152,15 @@ class _InspectionStderr:
 
 
 def _format_count_fields(
-    fields: Sequence[tuple[str, int]], *, color: bool
+    fields: Sequence[tuple[str, int, str | None]], *, color: bool
 ) -> str:
-    return "   ".join(
-        f"{label}: {_style(f'{count:,}', '1', color)}" for label, count in fields
-    )
+    rendered = []
+    for label, count, code in fields:
+        value = f"{count:,}"
+        if color and count and code is not None:
+            value = _style(value, code, True)
+        rendered.append(f"{label}: {value}")
+    return "   ".join(rendered)
 
 
 def _format_inspection_stderr(
@@ -184,15 +188,15 @@ def _format_inspection_stderr(
             observed += 1
 
     primary_fields = (
-        ("Files discovered", len(inventory.occurrences)),
-        ("Metadata observed", observed),
+        ("Files discovered", len(inventory.occurrences), None),
+        ("Metadata observed", observed, "32"),
     )
     supplementary_fields = tuple(
-        (label, count)
-        for label, count in (
-            ("Metadata failures", failures),
-            ("Not attempted", not_attempted),
-            ("Discovery errors", len(inventory.discovery_errors)),
+        (label, count, code)
+        for label, count, code in (
+            ("Metadata failures", failures, "91"),
+            ("Not attempted", not_attempted, "33"),
+            ("Discovery errors", len(inventory.discovery_errors), "91"),
         )
         if count
     )

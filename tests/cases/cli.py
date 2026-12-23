@@ -341,6 +341,16 @@ def test_larger_counts_use_comma_separators():
         "Not attempted: 1,548",
     )
 
+    colored = _format_inspection_stderr(inventory, Path("/music"), color=True)
+    rule = "─" * len("Files discovered: 12,480   Metadata observed: 10,932")
+    assert colored.coverage == (
+        f"\x1b[2m{rule}\x1b[0m\n"
+        "Files discovered: 12,480   Metadata observed: \x1b[32m10,932\x1b[0m\n"
+        "Not attempted: \x1b[33m1,548\x1b[0m\n"
+        f"\x1b[2m{rule}\x1b[0m"
+    )
+    assert ANSI_SGR.sub("", colored.coverage) == report.coverage
+
 
 def test_every_rule_uses_longest_unstyled_coverage_line_width():
     failed = Path("/music/failed.flac")
@@ -479,10 +489,8 @@ def test_colored_spans_apply_after_protection_and_strip_to_plain_output():
 
     # labels and indentation stay unstyled; glyphs, values, explanations and
     # headings each carry their own attribute with an individual reset
-    assert (
-        "Files discovered: \x1b[1m1\x1b[0m   Metadata observed: \x1b[1m0\x1b[0m"
-        in colored.coverage
-    )
+    assert "\nFiles discovered: 1   Metadata observed: 0\n" in colored.coverage
+    assert "\x1b[1m" not in colored.coverage
     assert (
         "\x1b[1;91mDiscovery errors\x1b[0m\n\x1b[91m│\x1b[0m\n" in colored.diagnostics
     )
@@ -507,11 +515,81 @@ def test_colored_spans_apply_after_protection_and_strip_to_plain_output():
     tokens = re.findall(r"\x1b\[[0-9;]*m", colored.coverage + colored.diagnostics)
     openings = [token for token in tokens if token != "\x1b[0m"]
     resets = [token for token in tokens if token == "\x1b[0m"]
-    assert set(openings) <= {"\x1b[1m", "\x1b[2m", "\x1b[91m", "\x1b[1;91m"}
+    assert set(openings) <= {"\x1b[2m", "\x1b[91m", "\x1b[1;91m"}
     assert len(openings) == len(resets)
     assert (
         re.sub(r"\x1b\[[0-9;]+m[^\x1b]*\x1b\[0m", "SPAN", colored.diagnostics).find(
             "\x1b"
         )
         == -1
+    )
+
+
+def test_colored_coverage_assigns_foregrounds_to_nonzero_counts_only():
+    observed_path = Path("/music/observed.flac")
+    observed = MetadataObservationOccurrence(
+        observed_path, AudioFileObservation(observed_path, ())
+    )
+    failed_path = Path("/music/failed.flac")
+    failed = MetadataObservationOccurrence(
+        failed_path, AudioFileObservationFailure(failed_path, ValueError("bad"))
+    )
+    unattempted = MetadataObservationOccurrence(Path("/music/notes.txt"), None)
+    inventory = MetadataObservationInventory(
+        (observed, failed, failed, unattempted),
+        tuple(
+            DiscoveryDiagnostic(Path(f"/music/blocked-{index}"), OSError("denied"))
+            for index in range(3)
+        ),
+    )
+    source = Path("/music")
+
+    plain = _format_inspection_stderr(inventory, source)
+    colored = _format_inspection_stderr(inventory, source, color=True)
+
+    rule = "─" * len("Metadata failures: 2   Not attempted: 1   Discovery errors: 3")
+    assert plain.coverage == (
+        f"{rule}\n"
+        "Files discovered: 4   Metadata observed: 1\n"
+        "Metadata failures: 2   Not attempted: 1   Discovery errors: 3\n"
+        f"{rule}"
+    )
+    assert colored.coverage == (
+        f"\x1b[2m{rule}\x1b[0m\n"
+        "Files discovered: 4   Metadata observed: \x1b[32m1\x1b[0m\n"
+        "Metadata failures: \x1b[91m2\x1b[0m   "
+        "Not attempted: \x1b[33m1\x1b[0m   "
+        "Discovery errors: \x1b[91m3\x1b[0m\n"
+        f"\x1b[2m{rule}\x1b[0m"
+    )
+    assert ANSI_SGR.sub("", colored.coverage) == plain.coverage
+    assert "\x1b[1m" not in colored.coverage
+
+
+def test_colored_coverage_leaves_zero_counts_and_discovered_count_unstyled():
+    empty = _format_inspection_stderr(
+        MetadataObservationInventory((), ()), Path("/music"), color=True
+    )
+    rule = "─" * len("Files discovered: 0   Metadata observed: 0")
+    assert empty.coverage == (
+        f"\x1b[2m{rule}\x1b[0m\n"
+        "Files discovered: 0   Metadata observed: 0\n"
+        f"\x1b[2m{rule}\x1b[0m"
+    )
+    assert empty.diagnostics is None
+
+    unattempted = MetadataObservationOccurrence(Path("/music/notes.txt"), None)
+    skipped = _format_inspection_stderr(
+        MetadataObservationInventory((unattempted,), ()),
+        Path("/music"),
+        color=True,
+    )
+    assert skipped.coverage == (
+        f"\x1b[2m{rule}\x1b[0m\n"
+        "Files discovered: 1   Metadata observed: 0\n"
+        "Not attempted: \x1b[33m1\x1b[0m\n"
+        f"\x1b[2m{rule}\x1b[0m"
+    )
+    assert ANSI_SGR.sub("", skipped.coverage) == (
+        f"{rule}\nFiles discovered: 1   Metadata observed: 0\nNot attempted: 1\n{rule}"
     )
