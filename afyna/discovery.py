@@ -5,6 +5,7 @@
 import errno
 import os
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +20,13 @@ class DiscoveryError:
 class FileDiscoveryInventory:
     files: list[Path] = field(default_factory=list)
     errors: list[DiscoveryError] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class FileDiscoveryProgress:
+    """Running count of retained regular-file occurrences."""
+
+    discovered_occurrences: int
 
 
 @dataclass(frozen=True)
@@ -38,14 +46,27 @@ def get_source_directory() -> Path:
     return Path.cwd()
 
 
-def discover_files(source_directory: Path) -> FileDiscoveryInventory:
+def discover_files(
+    source_directory: Path,
+    *,
+    on_progress: Callable[[FileDiscoveryProgress], None] | None = None,
+) -> FileDiscoveryInventory:
     """Find regular files recursively, following file and directory symlinks.
 
     Returns sorted absolute paths and filesystem errors. Keeps symlink names
     and ``..`` in paths instead of resolving them.
+
+    If supplied, on_progress runs synchronously with zero after absolute-path
+    validation and before any filesystem access, then with the count after
+    each retained regular-file occurrence. Notifications precede final sorting
+    and do not signal completion. Callback returns are ignored; exceptions
+    and interruptions propagate.
     """
     if not source_directory.is_absolute():
         raise ValueError("source_directory must be an absolute path")
+
+    if on_progress is not None:
+        on_progress(FileDiscoveryProgress(0))
 
     inventory = FileDiscoveryInventory()
     traversal_candidates: list[TraversalCandidate] = [
@@ -76,6 +97,8 @@ def discover_files(source_directory: Path) -> FileDiscoveryInventory:
                 inventory.errors.append(DiscoveryError(path, error))
             elif stat.S_ISREG(observed_stat.st_mode):
                 inventory.files.append(path)
+                if on_progress is not None:
+                    on_progress(FileDiscoveryProgress(len(inventory.files)))
             continue
 
         filesystem_device_id = observed_stat.st_dev
