@@ -7,12 +7,14 @@ prepared reports to stderr and stdout.
 """
 
 import argparse
+import errno
 import os
 import sys
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, TextIO, cast
 
 from .album_grouping_report import format_album_grouping_report
 from .audio.observation import AudioFileObservationFailure
@@ -23,10 +25,30 @@ from .metadata_inventory import (
     observe_metadata_inventory,
 )
 
+if TYPE_CHECKING:
+    from _typeshed import SupportsWrite
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    def _print_message(
+        self, message: str, file: "SupportsWrite[str] | None" = None
+    ) -> None:
+        target = sys.stderr if file is None else file
+        if not isinstance(target, _DeliveryStream):
+            super()._print_message(message, file)
+            return
+        if message:
+            try:
+                target.write(message)
+            except Exception:
+                # delivery wrappers retain write failures while process exit
+                # intent survives errors stock argparse does not catch
+                pass
+
 
 def _parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     """Interpret command arguments and anchor the source path."""
-    parser = argparse.ArgumentParser(prog="afyna", allow_abbrev=False)
+    parser = _ArgumentParser(prog="afyna", allow_abbrev=False)
     subparsers = parser.add_subparsers(dest="command", required=True)
     inspect_parser = subparsers.add_parser(
         "inspect", allow_abbrev=False, help="Inspect a source directory"
@@ -180,9 +202,7 @@ def _format_inspection_stderr(
         elif isinstance(outcome, AudioFileObservationFailure):
             failures += 1
             metadata_diagnostics.append(
-                _format_diagnostic(
-                    occurrence.path, outcome.error, source, color=color
-                )
+                _format_diagnostic(occurrence.path, outcome.error, source, color=color)
             )
         else:
             observed += 1
@@ -206,12 +226,8 @@ def _format_inspection_stderr(
         plain_coverage_lines.append(
             _format_count_fields(supplementary_fields, color=False)
         )
-        coverage_lines.append(
-            _format_count_fields(supplementary_fields, color=color)
-        )
-    rule = _style(
-        "─" * max(len(line) for line in plain_coverage_lines), "2", color
-    )
+        coverage_lines.append(_format_count_fields(supplementary_fields, color=color))
+    rule = _style("─" * max(len(line) for line in plain_coverage_lines), "2", color)
     coverage = "\n".join((rule, *coverage_lines, rule))
 
     sections = [
@@ -232,9 +248,7 @@ def _format_inspection_stderr(
         diagnostic_lines.append(_style(heading, "1;91", color))
         for diagnostic in diagnostics:
             diagnostic_lines.extend(diagnostic.split("\n"))
-    return _InspectionStderr(
-        coverage=coverage, diagnostics="\n".join(diagnostic_lines)
-    )
+    return _InspectionStderr(coverage=coverage, diagnostics="\n".join(diagnostic_lines))
 
 
 def _run_inspection(argv: Sequence[str]) -> int:
@@ -243,9 +257,7 @@ def _run_inspection(argv: Sequence[str]) -> int:
     source: Path = arguments.source
     discovery_inventory = discover_files(source)
     metadata_inventory = observe_metadata_inventory(discovery_inventory)
-    grouping = propose_album_groupings_from_vorbis_comment_inventory(
-        metadata_inventory
-    )
+    grouping = propose_album_groupings_from_vorbis_comment_inventory(metadata_inventory)
     stderr_report = _format_inspection_stderr(
         metadata_inventory,
         source,
@@ -263,3 +275,182 @@ def _run_inspection(argv: Sequence[str]) -> int:
         sys.stdout.flush()
         sys.stderr.write(stderr_report.diagnostics + "\n")
     return 1 if metadata_inventory.discovery_errors else 0
+
+
+class _DeliveryStream:
+    """Record failures raised by stream I/O before propagating them."""
+
+    def __init__(self, stream: TextIO):
+        self.stream = stream
+        self.failures: list[Exception] = []
+
+    def write(self, text: str) -> int:
+        try:
+            return self.stream.write(text)
+        except Exception as error:
+            self.failures.append(error)
+            raise
+
+    def flush(self) -> None:
+        try:
+            self.stream.flush()
+        except Exception as error:
+            self.failures.append(error)
+            raise
+
+    def isatty(self) -> bool:
+        return self.stream.isatty()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+
+def _is_broken_pipe(error: BaseException) -> bool:
+    return isinstance(error, BrokenPipeError) or (
+        isinstance(error, OSError) and error.errno == errno.EPIPE
+    )
+
+
+def _is_recorded_failure(delivery: _DeliveryStream, error: BaseException) -> bool:
+    return any(error is failure for failure in delivery.failures)
+
+
+def _silence_delivery(delivery: _DeliveryStream) -> None:
+    """Keep failed buffered bytes from being retried at interpreter shutdown."""
+    stream = delivery.stream
+    try:
+        fileno = stream.fileno()
+        devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    except Exception:
+        return
+    try:
+        os.dup2(devnull_fd, fileno)
+    except Exception:
+        pass
+    finally:
+        # os.open may have reused the closed target descriptor itself
+        if devnull_fd != fileno:
+            try:
+                os.close(devnull_fd)
+            except OSError:
+                pass
+
+
+def _error_summary(error: BaseException) -> str:
+    type_name = _protect_literal(type(error).__name__)
+    try:
+        message = str(error)[:200]
+    except Exception:
+        message = ""
+    if message:
+        return f"{type_name}: {_protect_literal(message)}"
+    return type_name
+
+
+def _report_stderr_once(stderr: _DeliveryStream, text: str) -> None:
+    if stderr.failures:
+        _silence_delivery(stderr)
+        return
+    try:
+        stderr.write(text)
+        stderr.flush()
+    except Exception:
+        _silence_delivery(stderr)
+
+
+def _handle_delivery_failure(
+    source: str,
+    error: Exception,
+    stdout: _DeliveryStream,
+    stderr: _DeliveryStream,
+) -> int:
+    if source == "stdout":
+        _silence_delivery(stdout)
+        if not _is_broken_pipe(error):
+            _report_stderr_once(
+                stderr,
+                f"afyna: could not write standard output: {_error_summary(error)}\n",
+            )
+        return 1
+
+    _silence_delivery(stderr)
+    return 1
+
+
+def _handle_run_exception(
+    error: Exception,
+    stdout: _DeliveryStream,
+    stderr: _DeliveryStream,
+) -> int:
+    if _is_recorded_failure(stdout, error):
+        return _handle_delivery_failure("stdout", error, stdout, stderr)
+    if _is_recorded_failure(stderr, error):
+        return _handle_delivery_failure("stderr", error, stdout, stderr)
+
+    # a failed output buffer must not replace the exit status during shutdown
+    try:
+        stdout.flush()
+    except Exception:
+        _silence_delivery(stdout)
+    _report_stderr_once(stderr, f"afyna: inspection failed: {_error_summary(error)}\n")
+    return 1
+
+
+def _process_main(stdout: _DeliveryStream, stderr: _DeliveryStream) -> int:
+    parser_exit = False
+    try:
+        status = _run_inspection(sys.argv[1:])
+    except SystemExit as exit_signal:
+        parser_exit = True
+        code = exit_signal.code
+        status = code if isinstance(code, int) else (0 if code is None else 1)
+    except Exception as error:
+        return _handle_run_exception(error, stdout, stderr)
+
+    # complete required buffered delivery beyond ordering flushes; help does
+    # not require stderr and must not depend on its availability
+    boundary_streams = (stdout,) if parser_exit and status == 0 else (stdout, stderr)
+    for delivery in boundary_streams:
+        try:
+            delivery.flush()
+        except Exception:
+            pass
+
+    if parser_exit and status == 2:
+        for delivery in (stdout, stderr):
+            if delivery.failures:
+                _silence_delivery(delivery)
+        return 2
+
+    if parser_exit and status == 0:
+        if not stdout.failures:
+            return 0
+        return _handle_delivery_failure("stdout", stdout.failures[0], stdout, stderr)
+
+    if not stdout.failures and not stderr.failures:
+        return status
+
+    if stdout.failures:
+        return _handle_delivery_failure("stdout", stdout.failures[0], stdout, stderr)
+    return _handle_delivery_failure("stderr", stderr.failures[0], stdout, stderr)
+
+
+def main() -> int:
+    """Run inspection from process arguments and complete stdout/stderr stream delivery."""
+    original_stdout = sys.stdout
+    original_stderr = sys.stderr
+    stdout = _DeliveryStream(original_stdout)
+    stderr = _DeliveryStream(original_stderr)
+    sys.stdout = cast(TextIO, stdout)
+    sys.stderr = cast(TextIO, stderr)
+    try:
+        try:
+            return _process_main(stdout, stderr)
+        except KeyboardInterrupt:
+            # suppress late buffered output and diagnostics after interruption
+            _silence_delivery(stdout)
+            _silence_delivery(stderr)
+            return 130
+    finally:
+        sys.stdout = original_stdout
+        sys.stderr = original_stderr
