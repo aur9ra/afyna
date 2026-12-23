@@ -82,9 +82,20 @@ def _protect_literal(value: str) -> str:
     return '"' + "".join(escaped) + '"'
 
 
-def _format_diagnostic(path: Path, error: Exception) -> str:
-    pathname = str(path)
-    lines = [f"  {_protect_literal(pathname)}"]
+def _display_pathname(path: Path, source: Path) -> str:
+    source_parts = source.parts
+    path_parts = path.parts
+    if path_parts == source_parts:
+        return "."
+    if path_parts[: len(source_parts)] == source_parts:
+        return str(Path(*path_parts[len(source_parts) :]))
+    return str(path)
+
+
+def _format_diagnostic(path: Path, error: Exception, source: Path) -> str:
+    retained_pathname = str(path)
+    display_pathname = _display_pathname(path, source)
+    lines = [f"  {_protect_literal(display_pathname)}"]
     custom_message = None
     if isinstance(error, OSError) and type(error).__str__ is not OSError.__str__:
         custom_message = str(error)
@@ -99,7 +110,10 @@ def _format_diagnostic(path: Path, error: Exception) -> str:
         if isinstance(error.errno, int):
             explanation += f" (errno {error.errno:d})"
         lines.append(f"    {explanation}")
-        if error.filename is not None and (filename := str(error.filename)) != pathname:
+        if (
+            error.filename is not None
+            and (filename := str(error.filename)) != retained_pathname
+        ):
             lines.append(f"    Error filename: {_protect_literal(filename)}")
     else:
         explanation = _protect_literal(type(error).__name__)
@@ -114,10 +128,12 @@ def _format_diagnostic(path: Path, error: Exception) -> str:
     return "\n".join(lines)
 
 
-def _format_inspection_coverage(inventory: MetadataObservationInventory) -> str:
+def _format_inspection_coverage(
+    inventory: MetadataObservationInventory, source: Path
+) -> str:
     """Present occurrence coverage and retained diagnostics as plain text."""
     discovery_diagnostics = [
-        _format_diagnostic(diagnostic.path, diagnostic.error)
+        _format_diagnostic(diagnostic.path, diagnostic.error, source)
         for diagnostic in inventory.discovery_errors
     ]
     metadata_diagnostics = []
@@ -129,12 +145,12 @@ def _format_inspection_coverage(inventory: MetadataObservationInventory) -> str:
         elif isinstance(outcome, AudioFileObservationFailure):
             failures += 1
             metadata_diagnostics.append(
-                _format_diagnostic(occurrence.path, outcome.error)
+                _format_diagnostic(occurrence.path, outcome.error, source)
             )
         else:
             observed += 1
 
-    lines = [
+    coverage_lines = [
         f"Files discovered: {len(inventory.occurrences):,}"
         f"   Metadata observed: {observed:,}"
     ]
@@ -148,11 +164,19 @@ def _format_inspection_coverage(inventory: MetadataObservationInventory) -> str:
         if count
     ]
     if supplementary:
-        lines.append("   ".join(supplementary))
+        coverage_lines.append("   ".join(supplementary))
+    rule = "─" * max(len(line) for line in coverage_lines)
+    lines = [rule, *coverage_lines, rule]
+    first_section = True
     for heading, diagnostics in (
         ("Discovery errors", discovery_diagnostics),
         ("Metadata failures", metadata_diagnostics),
     ):
         if diagnostics:
-            lines.extend(("", "", heading, "", "\n\n".join(diagnostics)))
+            if not first_section:
+                lines.append("")
+            lines.append(heading)
+            for diagnostic in diagnostics:
+                lines.extend(("", diagnostic))
+            first_section = False
     return "\n".join(lines)
