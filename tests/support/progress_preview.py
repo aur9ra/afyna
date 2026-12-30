@@ -5,6 +5,8 @@
 Every run also ends with metadata counter-layout boundaries at a fixed timer
 (00:00:12) and total (1,000): the ordinary layouts at widths 32 and 24, the
 exact two-cell cutoff at 26 versus 25, and the bar boundary at 23 versus 22.
+All barless frames (discovery, grouping, width-22 metadata, and empty 0/0)
+have exactly two rows.
 Two long-counter cases at width 24 follow: a 24-cell counter fitting beside
 a 19-cell bar, and a 25-cell counter that returns no frame.
 

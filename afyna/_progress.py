@@ -2,10 +2,12 @@
 
 """Pure terminal progress frames.
 
-Frames return three newline-separated rows, plus a fourth metadata counter
-row when the counter cannot align beneath the bar, or ``None`` when the
-caller's usable interior width cannot hold a meaningful unwrapped layout. The
-caller owns activity selection, timing, width measurement, and stream redraw.
+Bar-present metadata frames return three newline-separated rows, plus a
+fourth metadata counter row when the widest counter cannot align beneath
+the bar. All other frames return two rows. Frames return ``None`` when the
+caller's usable interior width cannot hold a meaningful unwrapped layout.
+The caller owns activity selection, timing, width measurement, and stream
+redraw.
 """
 
 from typing import Literal
@@ -90,7 +92,7 @@ def _format_progress_frame(
         bottom_plain = f"{elapsed}  {counts}"
         if width < max(len(_DISCOVERY_LABEL), len(bottom_plain)):
             return None
-        return "\n".join((_DISCOVERY_LABEL, "", dim_elapsed + "  " + counts))
+        return "\n".join((_DISCOVERY_LABEL, dim_elapsed + "  " + counts))
 
     if isinstance(progress, MetadataInventoryProgress):
         processed = progress.processed_occurrences
@@ -119,10 +121,9 @@ def _format_progress_frame(
         bottom_plain = f"{elapsed}  {counts}"
         if width < max(len(_METADATA_LABEL), len(bottom_plain)):
             return None
-        rows = (_METADATA_LABEL, "", dim_elapsed + "  " + counts)
-        return "\n".join(rows)
+        return "\n".join((_METADATA_LABEL, dim_elapsed + "  " + counts))
 
     bottom = dim_elapsed
     if width < max(len(_GROUPING_LABEL), len(elapsed)):
         return None
-    return "\n".join((_GROUPING_LABEL, "", bottom))
+    return "\n".join((_GROUPING_LABEL, bottom))

@@ -35,11 +35,11 @@ def _plain(frame: str | None) -> str:
 def test_discovery_frame_has_label_cumulative_count_and_dim_elapsed():
     record = FileDiscoveryProgress(1234)
     plain = _format_progress_frame(record, elapsed_seconds=3.5, width=32, color=False)
-    assert plain == "Discovering files...\n\n00:00:04  1,234"
+    assert plain == "Discovering files...\n00:00:04  1,234"
 
     colored = _format_progress_frame(record, elapsed_seconds=3.5, width=32, color=True)
     assert _plain(colored) == plain
-    assert colored == ("Discovering files...\n\n\x1b[2m00:00:04\x1b[0m  1,234")
+    assert colored == ("Discovering files...\n\x1b[2m00:00:04\x1b[0m  1,234")
     assert record == FileDiscoveryProgress(1234)
     assert "/" not in plain and "%" not in plain
 
@@ -199,7 +199,7 @@ def test_metadata_four_row_layout_and_existing_bar_boundary():
         "500/1,000",
     ]
 
-    # width 22 drops the bar entirely and keeps the barless layout
+    # width 22 drops the bar entirely and keeps the two-row barless layout
     frame = _format_progress_frame(
         MetadataInventoryProgress(500, 1000),
         elapsed_seconds=12.0,
@@ -209,7 +209,6 @@ def test_metadata_four_row_layout_and_existing_bar_boundary():
     assert frame is not None
     assert frame.split("\n") == [
         "Reading metadata...",
-        "",
         "00:00:12  500/1,000",
     ]
 
@@ -294,10 +293,12 @@ def test_empty_metadata_shows_counts_without_bar_or_percentage():
             color=color,
         )
         assert frame is not None
-        assert _plain(frame).split("\n") == [
+        expected_bottom = (
+            "\x1b[2m00:00:00\x1b[0m  0/0" if color else "00:00:00  0/0"
+        )
+        assert frame.split("\n") == [
             "Reading metadata...",
-            "",
-            "00:00:00  0/0",
+            expected_bottom,
         ]
         assert "█" not in frame and "░" not in frame and "%" not in frame
 
@@ -312,7 +313,6 @@ def test_narrow_metadata_drops_bar_before_wrapping_or_truncating_counts():
     assert frame is not None
     assert frame.split("\n") == [
         "Reading metadata...",
-        "",
         "00:00:04  123/5,678",
     ]
 
@@ -339,7 +339,7 @@ def test_unfittable_width_returns_no_frame(width):
         )
 
 
-def test_grouping_is_explicit_three_row_indeterminate_display_without_metadata():
+def test_grouping_is_explicit_two_row_indeterminate_display_without_metadata():
     # even with an N/N metadata-shaped caller width, grouping comes only from
     # the explicit activity selection
     frame = _format_progress_frame(
@@ -347,16 +347,19 @@ def test_grouping_is_explicit_three_row_indeterminate_display_without_metadata()
     )
     assert frame is not None
     lines = frame.split("\n")
-    assert len(lines) == 3
+    assert len(lines) == 2
     plain_lines = _plain(frame).split("\n")
     assert plain_lines[0] == "Grouping..."
-    assert plain_lines[1] == ""
-    assert plain_lines[2] == "00:02:05"
-    assert lines[2] == "\x1b[2m00:02:05\x1b[0m"
+    assert plain_lines[1] == "00:02:05"
+    assert lines[1] == "\x1b[2m00:02:05\x1b[0m"
     for forbidden in ("100%", "%", "/", "█", "░", "✓", "Reading metadata..."):
         assert forbidden not in _plain(frame)
     assert ANSI_ANY.findall(frame) == ANSI_SGR.findall(frame)
 
+    assert (
+        _format_progress_frame("grouping", elapsed_seconds=125.0, width=32, color=False)
+        == "Grouping...\n00:02:05"
+    )
     assert (
         _format_progress_frame("grouping", elapsed_seconds=125.0, width=10, color=False)
         is None
@@ -434,7 +437,7 @@ def test_formatter_reads_no_clock_environment_or_terminal_and_preserves_inputs(
     metadata = MetadataInventoryProgress(3, 7)
     assert (
         _format_progress_frame(discovery, elapsed_seconds=1.25, width=32, color=False)
-        == "Discovering files...\n\n00:00:01  7"
+        == "Discovering files...\n00:00:01  7"
     )
     assert (
         _format_progress_frame(metadata, elapsed_seconds=1.25, width=32, color=False)
@@ -465,7 +468,7 @@ def test_progress_reuses_shared_half_up_unbounded_hour_duration(seconds, expecte
     frame = _format_progress_frame(
         "grouping", elapsed_seconds=seconds, width=32, color=False
     )
-    assert frame is not None and frame.split("\n")[2] == expected
+    assert frame is not None and frame.split("\n")[1] == expected
 
 
 def test_progress_preview_runs_wide_colored_no_color_and_narrow():
@@ -508,7 +511,7 @@ def test_progress_preview_runs_wide_colored_no_color_and_narrow():
     plain_before_long, long_section = plain_wide.split(long_header, 1)
     assert "<no frame>" not in plain_before_long
     plain_boundary = plain_before_long.split(boundary_header, 1)[1]
-    expected_rows = {32: 3, 24: 4, 26: 3, 25: 4, 23: 4, 22: 3}
+    expected_rows = {32: 3, 24: 4, 26: 3, 25: 4, 23: 4, 22: 2}
     for width, row_count in expected_rows.items():
         marker = f"metadata 1,000/1,000 (width={width}, color=True) ===\n"
         assert marker in plain_boundary
@@ -523,8 +526,7 @@ def test_progress_preview_runs_wide_colored_no_color_and_narrow():
             assert lines[2] == "00:00:12"
             assert lines[3] == "1,000/1,000"
         else:
-            assert lines[1] == ""
-            assert lines[2] == "00:00:12  1,000/1,000"
+            assert lines[1] == "00:00:12  1,000/1,000"
 
     exact_marker = "metadata 12,345,678/1,234,567,890 (width=24, color=True) ===\n"
     assert exact_marker in long_section
