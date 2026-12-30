@@ -27,6 +27,12 @@ from afyna.audio.metadata_formats.vorbis_comment.characterization import (
 )
 
 
+_PROPOSAL_CAVEAT = (
+    "Groups marked with + are proposed album groupings based on agreement "
+    "in file metadata. These are suggestions and may not represent complete albums."
+)
+
+
 def _characterization(path, title, album_artists=(), track_artists=()):
     entries = [AudioFileMetadataEntry("ALBUM", title)]
     entries.extend(
@@ -92,8 +98,9 @@ def test_accounting_and_candidate_credit_association(extended, color):
     assert "3 candidates - 2 proposed, 1 unresolved" in text
     assert "6 files considered - 1 ungrouped" in text
     assert "1 file without a clear album title." in text
-    assert "+ Proposed, ? Unresolved" in text
-    assert "Groups are suggestions and may be incomplete." in text
+    assert _PROPOSAL_CAVEAT in text
+    assert "+ Proposed, ? Unresolved" not in text
+    assert "Groups are suggestions and may be incomplete." not in text
     assert "\nUnresolved\n? Unresolved Album (1)" in text
     if extended:
         assert "+ Set Album (3)\n  Album artist credits: Alpha, Beta" in text
@@ -136,15 +143,11 @@ def test_supplied_order_and_repeated_positions(extended):
     assert "4 candidates - 2 proposed, 2 unresolved" in text
     assert "6 files considered - 0 ungrouped" in text
     assert "without a clear album title" not in text
-    rows = [line for line in text.splitlines() if line.startswith(("+ ", "? "))][:-1]
+    rows = [line for line in text.splitlines() if line.startswith(("+ ", "? "))]
     proposed_row = "+ Zeta (2)" if extended else "+ Artist — Zeta (2)"
     assert rows == [proposed_row, proposed_row, "? Alpha (1)", "? Alpha (1)"]
     if extended:
-        block = (
-            "? Alpha (1)\n"
-            "  Album artist: absent (1)\n"
-            "  Track artist: absent (1)"
-        )
+        block = "? Alpha (1)\n  Album artist: absent (1)\n  Track artist: absent (1)"
         assert f"\nUnresolved\n{block}\n\n{block}" in text
         assert text.count("  Album artist: Artist") == 2
     else:
@@ -172,7 +175,7 @@ def test_proposal_and_unresolved_ordering_is_explicit(extended):
     )
 
     text = format_album_grouping_report(result, extended=extended)
-    rows = [line for line in text.splitlines() if line.startswith(("+ ", "? "))][:-1]
+    rows = [line for line in text.splitlines() if line.startswith(("+ ", "? "))]
     if extended:
         assert rows == [
             "+ Single Fold (1)",
@@ -217,8 +220,82 @@ def test_empty_and_unplaced_only_results(count):
     assert "0 candidates - 0 proposed, 0 unresolved" in text
     assert f"{count} files considered - {count} ungrouped" in text
     assert ("3 files without a clear album title." in text) == (count == 3)
-    assert "+ Proposed, ? Unresolved" in text
+    assert "+ Proposed, ? Unresolved" not in text
+    assert _PROPOSAL_CAVEAT not in text
     assert "\nUnresolved\n" not in text
+    expected = (
+        "Album grouping\n"
+        "0 candidates - 0 proposed, 0 unresolved\n"
+        f"{count} files considered - {count} ungrouped"
+    )
+    if count:
+        expected += "\n\n3 files without a clear album title."
+    assert text == expected
+
+
+def test_proposal_caveat_shows_only_with_a_proposal_row():
+    untitled = _characterization("untitled.flac", "")
+    proposal_only = AlbumGroupingProposalResult(
+        (_album_proposal("Album", ("Artist",)),), ()
+    )
+    assert format_album_grouping_report(proposal_only) == (
+        "Album grouping\n"
+        "1 candidate - 1 proposed, 0 unresolved\n"
+        "1 file considered - 0 ungrouped\n"
+        "\n"
+        "+ Artist — Album (1)\n"
+        "\n"
+        f"{_PROPOSAL_CAVEAT}"
+    )
+    assert format_album_grouping_report(
+        AlbumGroupingProposalResult(
+            (_album_proposal("Album", ("Artist",)), _unresolved("Other")),
+            (untitled,),
+        )
+    ) == (
+        "Album grouping\n"
+        "2 candidates - 1 proposed, 1 unresolved\n"
+        "3 files considered - 1 ungrouped\n"
+        "\n"
+        "+ Artist — Album (1)\n"
+        "\n"
+        "Unresolved\n"
+        "? Other (1)\n"
+        "\n"
+        "1 file without a clear album title.\n"
+        "\n"
+        f"{_PROPOSAL_CAVEAT}"
+    )
+    assert format_album_grouping_report(
+        AlbumGroupingProposalResult((_unresolved("Album"),), ())
+    ) == (
+        "Album grouping\n"
+        "1 candidate - 0 proposed, 1 unresolved\n"
+        "1 file considered - 0 ungrouped\n"
+        "\n"
+        "Unresolved\n"
+        "? Album (1)"
+    )
+    assert format_album_grouping_report(
+        AlbumGroupingProposalResult((_unresolved("Album"),), (untitled,))
+    ) == (
+        "Album grouping\n"
+        "1 candidate - 0 proposed, 1 unresolved\n"
+        "2 files considered - 1 ungrouped\n"
+        "\n"
+        "Unresolved\n"
+        "? Album (1)\n"
+        "\n"
+        "1 file without a clear album title."
+    )
+
+
+def test_proposal_caveat_is_dim_when_color_is_enabled():
+    result = AlbumGroupingProposalResult((_album_proposal("Album", ("Artist",)),), ())
+    colored = format_album_grouping_report(result, color=True)
+    lines = colored.splitlines()
+    assert lines[-2:] == ["", f"\x1b[2m{_PROPOSAL_CAVEAT}\x1b[0m"]
+    assert "+ Proposed, ? Unresolved" not in re.sub(r"\x1b\[[0-9;]+m", "", colored)
 
 
 def test_singular_summary_counts():
@@ -353,7 +430,7 @@ def test_compact_dash_delimiter_collision_is_distinguishable(extended):
     else:
         assert '+ "A —" — B (1)' in text
         assert '+ A — "— B" (1)' in text
-    rows = [line for line in text.splitlines() if line.startswith("+ ")][:-1]
+    rows = [line for line in text.splitlines() if line.startswith("+ ")]
     assert len(rows) == len(set(rows)) == 2
 
 
@@ -459,8 +536,7 @@ def test_extended_unresolved_evidence_orders_by_frequency_and_first_observed_tie
     text = _report_for(occurrences, extended=True)
 
     assert (
-        "  Album artist: B (2), A (2), C (1)\n"
-        "  Track artist: T1 (3), T2 (2)"
+        "  Album artist: B (2), A (2), C (1)\n  Track artist: T1 (3), T2 (2)"
     ) in text
 
 
@@ -511,8 +587,7 @@ def test_extended_unresolved_evidence_styles_only_structure_and_counts():
     assert re.sub(r"\x1b\[(?:32|33|2|0)m", "", colored) == plain
     assert "  Album artist: absent (5)" in plain
     assert (
-        "  \x1b[2mAlbum artist:\x1b[0m "
-        "\x1b[2mabsent\x1b[0m\x1b[2m (5)\x1b[0m"
+        "  \x1b[2mAlbum artist:\x1b[0m \x1b[2mabsent\x1b[0m\x1b[2m (5)\x1b[0m"
     ) in colored
     assert (
         "  \x1b[2mTrack artist:\x1b[0m "
@@ -536,9 +611,7 @@ def test_extended_unresolved_evidence_escapes_unsafe_literals():
 
     text = _report_for(occurrences, extended=True)
 
-    assert (
-        r'  Album artist: "A\"\x1b[31m\nB\\" (1), Other (1)' in text
-    )
+    assert r'  Album artist: "A\"\x1b[31m\nB\\" (1), Other (1)' in text
     assert "  Track artist: ok (2)" in text
     assert all(character == "\n" or character.isprintable() for character in text)
     colored = _report_for(occurrences, extended=True, color=True)

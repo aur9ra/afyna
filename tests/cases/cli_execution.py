@@ -118,6 +118,12 @@ def test_partial_discovery_retains_work_emits_both_and_returns_one(tmp_path, cap
     assert "1 candidate - 1 proposed, 0 unresolved" in captured.out
     assert "1 file considered - 0 ungrouped" in captured.out
     assert "+ Fixture Artist One — Fixture Album One (1)" in captured.out
+    assert captured.out.endswith(
+        "Groups marked with + are proposed album groupings based on agreement "
+        "in file metadata. These are suggestions and may not represent "
+        "complete albums.\n"
+    )
+    assert "+ Proposed, ? Unresolved" not in captured.out
     assert "Files discovered" not in captured.out
     assert "Album grouping" not in captured.err
 
@@ -142,9 +148,6 @@ def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(
         "Album grouping\n"
         "0 candidates - 0 proposed, 0 unresolved\n"
         "0 files considered - 0 ungrouped\n"
-        "\n"
-        "+ Proposed, ? Unresolved\n"
-        "Groups are suggestions and may be incomplete.\n"
     )
 
     missing = tmp_path / "missing"
@@ -383,9 +386,6 @@ def test_diagnostics_flush_stdout_before_final_stderr_write(
         "Album grouping\n"
         "0 candidates - 0 proposed, 0 unresolved\n"
         "0 files considered - 0 ungrouped\n"
-        "\n"
-        "+ Proposed, ? Unresolved\n"
-        "Groups are suggestions and may be incomplete.\n"
     )
 
 
@@ -432,9 +432,6 @@ def test_shared_buffered_pipe_receives_coverage_grouping_diagnostics_order(
         "Album grouping\n"
         "0 candidates - 0 proposed, 0 unresolved\n"
         "0 files considered - 0 ungrouped\n"
-        "\n"
-        "+ Proposed, ? Unresolved\n"
-        "Groups are suggestions and may be incomplete.\n"
         f"{rule}\n"
         "Discovery errors\n"
         "│ .\n"
@@ -511,10 +508,13 @@ def test_stream_colors_follow_their_own_terminal_and_no_color(
         monkeypatch.delenv("NO_COLOR", raising=False)
     else:
         monkeypatch.setenv("NO_COLOR", no_color)
+    source = tmp_path / "source"
+    source.mkdir()
+    shutil.copyfile(FIXTURE_AUDIO / "blackbird.flac", source / "song.flac")
 
-    status = cli._run_inspection(["inspect", str(tmp_path / "missing")])
+    status = cli._run_inspection(["inspect", str(source)])
 
-    assert status == 1
+    assert status == 0
     assert ("\x1b[" in stdout.value) is stdout_color
     assert ("\x1b[" in stderr.value) is stderr_color
     assert "Elapsed:" not in stdout.value
@@ -527,7 +527,9 @@ def test_stream_colors_follow_their_own_terminal_and_no_color(
 
 
 def test_colored_streams_strip_to_exact_plain_stream_output(tmp_path, monkeypatch):
-    source = tmp_path / "missing"
+    source = tmp_path / "source"
+    source.mkdir()
+    shutil.copyfile(FIXTURE_AUDIO / "blackbird.flac", source / "song.flac")
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setattr(
         cli.time, "monotonic", iter([100.0, 100.25, 200.0, 200.25]).__next__
@@ -545,7 +547,7 @@ def test_colored_streams_strip_to_exact_plain_stream_output(tmp_path, monkeypatc
     monkeypatch.setattr(cli.sys, "stderr", color_err)
     color_status = cli._run_inspection(["inspect", str(source)])
 
-    assert plain_status == color_status == 1
+    assert plain_status == color_status == 0
     assert ANSI_SGR.sub("", color_out.value) == plain_out.value
     assert ANSI_SGR.sub("", color_err.value) == plain_err.value
     assert "\x1b[" in color_out.value and "\x1b[" in color_err.value

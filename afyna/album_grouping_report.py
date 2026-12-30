@@ -110,13 +110,11 @@ def _summary(result: AlbumGroupingProposalResult) -> list[str]:
         "Album grouping",
         f"{len(outcomes)} {candidate_noun} - {proposed} proposed, {len(outcomes) - proposed} unresolved",
         f"{files} {file_noun} considered - {ungrouped} ungrouped",
-        "",
     ]
 
 
 def _proposal_credit_key(
-    outcome: AlbumArtistCreditSetGroupingProposal
-    | TrackArtistCreditGroupingProposal,
+    outcome: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
 ) -> tuple[tuple[str, ...], str]:
     if isinstance(outcome, AlbumArtistCreditSetGroupingProposal):
         credits = tuple(
@@ -130,9 +128,7 @@ def _proposal_credit_key(
 def _evidence_pattern(pattern: ArtistCreditEvidenceCount, *, color: bool) -> str:
     credits = sorted(pattern.nonblank_credits)
     if not credits:
-        body = _style(
-            "blank only" if pattern.has_blank_entry else "absent", "2", color
-        )
+        body = _style("blank only" if pattern.has_blank_entry else "absent", "2", color)
     else:
         rendered_credits = ", ".join(_evidence_credit(credit) for credit in credits)
         if pattern.has_blank_entry:
@@ -151,7 +147,9 @@ def _evidence_patterns(
     return ", ".join(_evidence_pattern(pattern, color=color) for pattern in ordered)
 
 
-def _evidence_lines(evidence: AlbumCandidateArtistEvidence, *, color: bool) -> list[str]:
+def _evidence_lines(
+    evidence: AlbumCandidateArtistEvidence, *, color: bool
+) -> list[str]:
     fields = (
         ("Album artist:", evidence.album_artist),
         ("Track artist:", evidence.track_artist),
@@ -245,20 +243,26 @@ def _candidate_rows(
             if extended and index:
                 lines.append("")
             lines.extend(_unresolved_rows(outcome, extended=extended, color=color))
-    if proposals or unresolved:
-        lines.append("")
     return lines
 
 
-def _footer(ungrouped: int, *, color: bool) -> list[str]:
+def _footer(ungrouped: int, *, has_proposals: bool, color: bool) -> list[str]:
     lines = []
     if ungrouped:
         noun = "file" if ungrouped == 1 else "files"
-        lines.extend([f"{ungrouped} {noun} without a clear album title.", ""])
-    lines.append(
-        f"{_style('+', '32', color)} Proposed, {_style('?', '33', color)} Unresolved"
-    )
-    lines.append(_style("Groups are suggestions and may be incomplete.", "2", color))
+        lines.append(f"{ungrouped} {noun} without a clear album title.")
+        if has_proposals:
+            lines.append("")
+    if has_proposals:
+        lines.append(
+            _style(
+                "Groups marked with + are proposed album groupings based on agreement "
+                "in file metadata. These are suggestions and may not represent "
+                "complete albums.",
+                "2",
+                color,
+            )
+        )
     return lines
 
 
@@ -266,10 +270,17 @@ def format_album_grouping_report(
     result: AlbumGroupingProposalResult, *, extended: bool = False, color: bool = False
 ) -> str:
     """Format album grouping results for display."""
-    return "\n".join(
-        [
-            *_summary(result),
-            *_candidate_rows(result, extended=extended, color=color),
-            *_footer(len(result.unplaced), color=color),
-        ]
+    lines = _summary(result)
+    candidate_lines = _candidate_rows(result, extended=extended, color=color)
+    if candidate_lines:
+        lines.extend(["", *candidate_lines])
+    has_proposals = any(
+        not isinstance(item, AlbumCandidateWithoutProposal)
+        for item in result.candidate_outcomes
     )
+    footer_lines = _footer(
+        len(result.unplaced), has_proposals=has_proposals, color=color
+    )
+    if footer_lines:
+        lines.extend(["", *footer_lines])
+    return "\n".join(lines)
