@@ -8,7 +8,6 @@ prepared reports to stderr and stdout.
 
 import argparse
 import errno
-import math
 import os
 import sys
 import time
@@ -18,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO, cast
 
+from ._duration import _format_duration
 from .album_grouping_report import format_album_grouping_report
 from .audio.observation import AudioFileObservationFailure
 from .discovery import discover_files
@@ -253,16 +253,8 @@ def _prepare_inspection_stderr(
 
 
 def _format_elapsed(duration_seconds: float, *, color: bool = False) -> str:
-    """Format a non-negative duration rounded to the nearest second, half up."""
-    whole_seconds = math.floor(duration_seconds)
-    # floor plus fractional comparison avoids float addition rounding up a
-    # representable value just below an exact half-second tie
-    if duration_seconds - whole_seconds >= 0.5:
-        whole_seconds += 1
-    hours, remainder = divmod(whole_seconds, 3600)
-    minutes, seconds = divmod(remainder, 60)
-    value = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
-    return f"Elapsed: {_style(value, '2', color)}"
+    """Format elapsed inspection time with a dim rounded duration."""
+    return f"Elapsed: {_style(_format_duration(duration_seconds), '2', color)}"
 
 
 def _assemble_inspection_stderr(
