@@ -2,9 +2,10 @@
 
 """Run a standalone automatic dynamic progress display preview.
 
-Frames update automatically on the actual terminal destination without
-running inspection. Use ``--cycles`` to extend the run while resizing the
-terminal or checking behavior at the bottom of the screen.
+Callbacks run faster than 10 Hz through the synchronous admission gate on the
+actual terminal destination without running inspection. Use ``--cycles`` to
+extend the run while resizing the terminal or checking behavior at the bottom
+of the screen.
 
 Examples:
     uv run --locked --python 3.13 python -m tests.support.progress_dynamic_preview
@@ -18,7 +19,7 @@ import time
 from collections.abc import Sequence
 from typing import Literal
 
-from afyna._progress_display import _ProgressDisplay
+from afyna._progress_display import _ProgressDisplay, _ProgressGate
 from afyna.discovery import FileDiscoveryProgress
 from afyna.metadata_inventory import MetadataInventoryProgress
 
@@ -57,8 +58,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--interval-seconds",
         type=float,
-        default=0.15,
-        help="delay between displayed frames",
+        default=0.04,
+        help="delay between callback updates (default is faster than 10 Hz)",
     )
     arguments = parser.parse_args(argv)
     if arguments.cycles < 1:
@@ -71,16 +72,17 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parse_args(argv)
     display = _ProgressDisplay(sys.stderr)
+    gate = _ProgressGate(display)
     status = 0
     try:
         for _ in range(arguments.cycles):
             for progress, elapsed_seconds in _SEQUENCE:
-                display.update(progress, elapsed_seconds=elapsed_seconds)
+                gate.update(progress, elapsed_seconds=elapsed_seconds)
                 time.sleep(arguments.interval_seconds)
     except KeyboardInterrupt:
         status = 130
     finally:
-        display.retire()
+        gate.retire()
 
     if status == 130:
         return status

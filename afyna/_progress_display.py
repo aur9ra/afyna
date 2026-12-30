@@ -11,6 +11,8 @@ have passed. Rich startup and shutdown output stays in memory.
 import codecs
 import io
 import os
+import time
+from collections.abc import Callable
 from typing import Literal, Protocol
 
 from rich.cells import cell_len
@@ -25,7 +27,9 @@ from .metadata_inventory import MetadataInventoryProgress
 _ProgressActivity = (
     FileDiscoveryProgress | MetadataInventoryProgress | Literal["grouping"]
 )
+_ProgressActivityKind = Literal["discovery", "metadata", "grouping"]
 _SUPPORTED_ENCODINGS = frozenset({"utf-8", "ascii"})
+_ORDINARY_UPDATE_INTERVAL_SECONDS = 0.1
 
 
 class _Destination(Protocol):
@@ -304,3 +308,56 @@ class _ProgressDisplay:
         self._last_frame = None
         if session is not None:
             session.stop()
+
+
+class _ProgressDisplayTarget(Protocol):
+    """Receiver of admitted progress updates and retirement."""
+
+    def update(
+        self, progress: _ProgressActivity, *, elapsed_seconds: float
+    ) -> None: ...
+
+    def retire(self) -> None: ...
+
+
+def _progress_activity_kind(progress: _ProgressActivity) -> _ProgressActivityKind:
+    if isinstance(progress, FileDiscoveryProgress):
+        return "discovery"
+    if isinstance(progress, MetadataInventoryProgress):
+        return "metadata"
+    return "grouping"
+
+
+class _ProgressGate:
+    """Synchronously limit admitted progress updates before the display.
+
+    The first opportunity and explicit activity transitions are admitted
+    immediately. Ordinary updates in the same activity are admitted once per
+    provisional interval, measured from the last admission. Declined updates
+    do no display work, and admitted updates are always counted toward the
+    interval regardless of whether the display renders them.
+    """
+
+    def __init__(
+        self,
+        display: _ProgressDisplayTarget,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._display = display
+        self._clock = clock
+        self._last_admitted_at: float | None = None
+        self._activity: _ProgressActivityKind | None = None
+
+    def update(self, progress: _ProgressActivity, *, elapsed_seconds: float) -> None:
+        now = self._clock()
+        activity = _progress_activity_kind(progress)
+        if self._last_admitted_at is not None and activity == self._activity:
+            if now < self._last_admitted_at + _ORDINARY_UPDATE_INTERVAL_SECONDS:
+                return
+        self._last_admitted_at = now
+        self._activity = activity
+        self._display.update(progress, elapsed_seconds=elapsed_seconds)
+
+    def retire(self) -> None:
+        self._display.retire()
