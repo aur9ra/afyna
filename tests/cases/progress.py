@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
-"""Pure three-row terminal progress frames and their synthetic preview."""
+"""Pure terminal progress frames and their synthetic preview."""
 
 import os
 import re
@@ -47,31 +47,33 @@ def test_discovery_frame_has_label_cumulative_count_and_dim_elapsed():
 @pytest.mark.parametrize(
     ("progress", "expected_bar", "expected_bottom"),
     [
-        (MetadataInventoryProgress(0, 1000), "░" * 24 + "   0%", "00:00:12  0/1,000"),
+        (MetadataInventoryProgress(0, 1000), "░" * 24 + "   0%", "00:00:12         0/1,000"),
         (
             MetadataInventoryProgress(250, 1000),
             "█" * 6 + "░" * 18 + "  25%",
-            "00:00:12  250/1,000",
+            "00:00:12       250/1,000",
         ),
         (
             MetadataInventoryProgress(999, 1000),
             "█" * 23 + "░" + "  99%",
-            "00:00:12  999/1,000",
+            "00:00:12       999/1,000",
         ),
         (
             MetadataInventoryProgress(1000, 1000),
             "█" * 24 + " 100%",
-            "00:00:12  1,000/1,000",
+            "00:00:12     1,000/1,000",
         ),
     ],
 )
-def test_metadata_layout_bar_percentage_and_bottom_row_at_preferred_width(
+def test_metadata_layout_bar_percentage_and_aligned_bottom_row_at_preferred_width(
     progress, expected_bar, expected_bottom
 ):
     frame = _format_progress_frame(
         progress, elapsed_seconds=12.2, width=32, color=False
     )
     assert frame is not None
+    # each expected bottom row is 24 cells: the counter's last digit aligns
+    # with the bar's last cell, excluding the percentage suffix after it
     assert frame.split("\n") == ["Reading metadata...", expected_bar, expected_bottom]
     for line in frame.split("\n"):
         assert len(line) <= 32
@@ -123,7 +125,164 @@ def test_metadata_bottom_elapsed_starts_under_bar_start():
     )
     lines = _plain(frame).split("\n")
     assert lines[1].startswith("█")
-    assert lines[2] == "00:01:05  250/3,456"
+    assert lines[2] == "00:01:05       250/3,456"
+
+
+def test_metadata_three_row_cutoff_is_exact_two_cell_gap_at_width_26_vs_25():
+    # timer is 8 cells and the widest counter 1,000/1,000 is 11, so three
+    # rows need a 21-cell bar: width 26 gives exactly the two-cell minimum
+    # gap for the widest counter, width 25 drops to four rows even though
+    # a shorter actual counter would fit beneath that bar on its own
+    for processed, expected_bottom in (
+        (1000, "00:00:12  1,000/1,000"),
+        (250, "00:00:12    250/1,000"),
+    ):
+        frame = _format_progress_frame(
+            MetadataInventoryProgress(processed, 1000),
+            elapsed_seconds=12.0,
+            width=26,
+            color=False,
+        )
+        assert frame is not None
+        lines = frame.split("\n")
+        assert len(lines) == 3
+        assert lines[2] == expected_bottom
+        assert len(lines[2]) == 21
+
+    for processed, counts in (
+        (1000, "1,000/1,000"),
+        (250, "250/1,000"),
+        (0, "0/1,000"),
+    ):
+        frame = _format_progress_frame(
+            MetadataInventoryProgress(processed, 1000),
+            elapsed_seconds=12.0,
+            width=25,
+            color=False,
+        )
+        assert frame is not None
+        lines = frame.split("\n")
+        assert len(lines) == 4
+        assert lines[2] == "00:00:12"
+        assert lines[3] == counts
+
+
+def test_metadata_four_row_layout_and_existing_bar_boundary():
+    # width 24 is an ordinary four-row layout: the bar is 19 cells and the
+    # actual counter may be wider than the bar within the usable width
+    frame = _format_progress_frame(
+        MetadataInventoryProgress(500, 1000),
+        elapsed_seconds=12.0,
+        width=24,
+        color=False,
+    )
+    assert frame is not None
+    assert frame.split("\n") == [
+        "Reading metadata...",
+        "█" * 9 + "░" * 10 + "  50%",
+        "00:00:12",
+        "500/1,000",
+    ]
+
+    # width 23 keeps the minimum 18-cell bar, still on four rows
+    frame = _format_progress_frame(
+        MetadataInventoryProgress(500, 1000),
+        elapsed_seconds=12.0,
+        width=23,
+        color=False,
+    )
+    assert frame is not None
+    assert frame.split("\n") == [
+        "Reading metadata...",
+        "█" * 9 + "░" * 9 + "  50%",
+        "00:00:12",
+        "500/1,000",
+    ]
+
+    # width 22 drops the bar entirely and keeps the barless layout
+    frame = _format_progress_frame(
+        MetadataInventoryProgress(500, 1000),
+        elapsed_seconds=12.0,
+        width=22,
+        color=False,
+    )
+    assert frame is not None
+    assert frame.split("\n") == [
+        "Reading metadata...",
+        "",
+        "00:00:12  500/1,000",
+    ]
+
+
+def test_metadata_exact_fit_counter_fits_and_over_width_counter_returns_none():
+    # the eventual widest counter (27 cells) exceeds width 24, but an early
+    # actual counter that exactly fits is still shown on its own row
+    frame = _format_progress_frame(
+        MetadataInventoryProgress(12_345_678, 1_234_567_890),
+        elapsed_seconds=12.0,
+        width=24,
+        color=False,
+    )
+    assert frame is not None
+    lines = frame.split("\n")
+    assert len(lines) == 4
+    assert lines[2] == "00:00:12"
+    assert lines[3] == "12,345,678/1,234,567,890"
+    assert len(lines[3]) == 24
+
+    # one cell wider than the usable width cannot be shown unwrapped
+    assert (
+        _format_progress_frame(
+            MetadataInventoryProgress(123_456_789, 1_234_567_890),
+            elapsed_seconds=12.0,
+            width=24,
+            color=False,
+        )
+        is None
+    )
+
+    # an early frame is not suppressed merely because the eventual widest
+    # counter will exceed the width; it returns None once the actual
+    # counter itself no longer fits
+    early = _format_progress_frame(
+        MetadataInventoryProgress(0, 1_234_567_890_123),
+        elapsed_seconds=12.0,
+        width=24,
+        color=False,
+    )
+    assert early is not None
+    assert early.split("\n")[3] == "0/1,234,567,890,123"
+    assert (
+        _format_progress_frame(
+            MetadataInventoryProgress(1_234_567_890_123, 1_234_567_890_123),
+            elapsed_seconds=12.0,
+            width=24,
+            color=False,
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("width", "processed"),
+    [(32, 250), (26, 1000), (25, 250), (24, 500), (23, 500), (22, 500)],
+)
+def test_metadata_color_does_not_change_visible_layout(width, processed):
+    plain = _format_progress_frame(
+        MetadataInventoryProgress(processed, 1000),
+        elapsed_seconds=12.0,
+        width=width,
+        color=False,
+    )
+    colored = _format_progress_frame(
+        MetadataInventoryProgress(processed, 1000),
+        elapsed_seconds=12.0,
+        width=width,
+        color=True,
+    )
+    assert plain is not None
+    assert colored is not None
+    assert _plain(colored) == plain
 
 
 def test_empty_metadata_shows_counts_without_bar_or_percentage():
@@ -334,6 +493,51 @@ def test_progress_preview_runs_wide_colored_no_color_and_narrow():
     assert "metadata empty (0/0)" in wide
     assert "grouping and report preparation" in wide
 
+    boundary_header = (
+        "=== metadata counter layout boundaries (timer 00:00:12, total 1,000) ==="
+    )
+    long_header = (
+        "=== metadata long counter (width=24, bar 19 cells, timer 00:00:12) ==="
+    )
+    assert boundary_header in wide
+    assert long_header in wide
+    plain_wide = _plain(wide)
+    # the only deliberate <no frame> is the final long-counter case; every
+    # scenario and boundary before it must still render a frame
+    assert plain_wide.count("<no frame>") == 1
+    plain_before_long, long_section = plain_wide.split(long_header, 1)
+    assert "<no frame>" not in plain_before_long
+    plain_boundary = plain_before_long.split(boundary_header, 1)[1]
+    expected_rows = {32: 3, 24: 4, 26: 3, 25: 4, 23: 4, 22: 3}
+    for width, row_count in expected_rows.items():
+        marker = f"metadata 1,000/1,000 (width={width}, color=True) ===\n"
+        assert marker in plain_boundary
+        section = plain_boundary.split(marker, 1)[1].split("\n=== ", 1)[0]
+        lines = section.rstrip("\n").split("\n")
+        assert len(lines) == row_count
+        if width == 32:
+            assert lines[2] == "00:00:12     1,000/1,000"
+        elif width == 26:
+            assert lines[2] == "00:00:12  1,000/1,000"
+        elif width in (24, 25, 23):
+            assert lines[2] == "00:00:12"
+            assert lines[3] == "1,000/1,000"
+        else:
+            assert lines[1] == ""
+            assert lines[2] == "00:00:12  1,000/1,000"
+
+    exact_marker = "metadata 12,345,678/1,234,567,890 (width=24, color=True) ===\n"
+    assert exact_marker in long_section
+    exact_section = long_section.split(exact_marker, 1)[1].split("\n=== ", 1)[0]
+    exact_lines = exact_section.rstrip("\n").split("\n")
+    assert len(exact_lines) == 4
+    assert exact_lines[1].count("█") + exact_lines[1].count("░") == 19
+    assert exact_lines[2] == "00:00:12"
+    assert exact_lines[3] == "12,345,678/1,234,567,890"
+    over_marker = "metadata 123,456,789/1,234,567,890 (width=24, color=True) ===\n"
+    assert over_marker in long_section
+    assert long_section.split(over_marker, 1)[1].rstrip("\n") == "<no frame>"
+
     narrow = subprocess.run(
         [
             sys.executable,
@@ -348,9 +552,21 @@ def test_progress_preview_runs_wide_colored_no_color_and_narrow():
         text=True,
         check=True,
     ).stdout
-    assert "█" not in narrow and "░" not in narrow
+    # the width-22 scenarios themselves are barless; the boundary section
+    # that follows renders its own fixed widths, bars included
+    narrow_scenarios, narrow_boundary = narrow.split(boundary_header, 1)
+    assert "█" not in narrow_scenarios and "░" not in narrow_scenarios
+    assert "█" in narrow_boundary and "░" in narrow_boundary
     assert "\x1b" not in narrow
-    assert "<no frame>" not in narrow
+    # exactly one deliberate <no frame>, in the final long-counter case
+    assert narrow.count("<no frame>") == 1
+    narrow_before_long, narrow_long = narrow.split(long_header, 1)
+    assert "<no frame>" not in narrow_before_long
+    assert "12,345,678/1,234,567,890" in narrow_long
+    assert (
+        "metadata 123,456,789/1,234,567,890 (width=24, color=False) ===\n<no frame>"
+        in narrow_long
+    )
 
 
 def test_progress_preview_auto_color_honors_tty_and_no_color(monkeypatch, capsys):

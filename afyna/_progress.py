@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 
-"""Pure three-row terminal progress frames.
+"""Pure terminal progress frames.
 
-Frames return three newline-separated rows, or ``None`` when the caller's
-usable interior width cannot hold a meaningful unwrapped layout. The caller
-owns activity selection, timing, width measurement, and stream redraw.
+Frames return three newline-separated rows, plus a fourth metadata counter
+row when the counter cannot align beneath the bar, or ``None`` when the
+caller's usable interior width cannot hold a meaningful unwrapped layout. The
+caller owns activity selection, timing, width measurement, and stream redraw.
 """
 
 from typing import Literal
@@ -95,15 +96,30 @@ def _format_progress_frame(
         processed = progress.processed_occurrences
         total = progress.total_occurrences
         counts = f"{processed:,}/{total:,}"
-        bottom_plain = f"{elapsed}  {counts}"
-        if width < max(len(_METADATA_LABEL), len(bottom_plain)):
-            return None
 
-        middle = ""
         if total > 0 and width - _BAR_SUFFIX_CELLS >= _MIN_BAR_CELLS:
             bar_width = min(_MAX_BAR_CELLS, width - _BAR_SUFFIX_CELLS)
             middle = _render_bar(processed, total, bar_width, color)
-        rows = (_METADATA_LABEL, middle, dim_elapsed + "  " + counts)
+            widest_counts = f"{total:,}/{total:,}"
+            if len(elapsed) + 2 + len(widest_counts) <= bar_width:
+                # align the actual counter's last digit with the bar's last
+                # cell, excluding the percentage suffix; the widest counter
+                # only decided that this remains a three-row frame
+                gap = bar_width - len(elapsed) - len(counts)
+                bottom = dim_elapsed + " " * gap + counts
+                return "\n".join((_METADATA_LABEL, middle, bottom))
+            # timer and counter each get a flush-left row; a counter wider
+            # than the bar may still fit within the usable width, so only
+            # the actual counter, never the eventual widest one, decides
+            # whether this frame fits
+            if width < max(len(_METADATA_LABEL), len(elapsed), len(counts)):
+                return None
+            return "\n".join((_METADATA_LABEL, middle, dim_elapsed, counts))
+
+        bottom_plain = f"{elapsed}  {counts}"
+        if width < max(len(_METADATA_LABEL), len(bottom_plain)):
+            return None
+        rows = (_METADATA_LABEL, "", dim_elapsed + "  " + counts)
         return "\n".join(rows)
 
     bottom = dim_elapsed
