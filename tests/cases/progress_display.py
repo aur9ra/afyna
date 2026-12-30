@@ -406,7 +406,7 @@ def test_redirected_destination_gets_no_transient_output(monkeypatch):
 
     monkeypatch.setattr(os, "get_terminal_size", forbidden_size)
     output = io.StringIO()
-    display = _ProgressDisplay(output)
+    display = _ProgressDisplay(ControlledDestination(output))
     display.update(_METADATA, elapsed_seconds=12.0)
     display.retire()
     assert output.getvalue() == ""

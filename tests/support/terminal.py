@@ -12,6 +12,11 @@ import struct
 import termios
 from typing import TextIO
 
+from afyna._progress_display import (
+    _DestinationObservation,
+    _supported_codec_name,
+)
+
 
 class PtyTerminal:
     """A real pseudo-terminal whose output is captured without line translation."""
@@ -87,12 +92,42 @@ class ControlledDestination:
         self.short_write = False
         self.use_encoding_override = False
         self.encoding_override: str | None = None
+        self.identity: object = self
 
     @property
     def encoding(self) -> str | None:
         if self.use_encoding_override:
             return self.encoding_override
         return self.target.encoding
+
+    def observe(self) -> _DestinationObservation | None:
+        try:
+            if not self.isatty():
+                return None
+            descriptor = self.fileno()
+            terminal_size = os.get_terminal_size(descriptor)
+        except (OSError, ValueError):
+            return None
+        if terminal_size.columns <= 1 or terminal_size.lines <= 0:
+            return None
+        encoding = _supported_codec_name(self.encoding)
+        if encoding is None:
+            return None
+        # reserve one right-edge column for terminal wrap behavior
+        return _DestinationObservation(
+            descriptor=descriptor,
+            geometry=(terminal_size.columns - 1, terminal_size.lines),
+            encoding=encoding,
+            identity=self.identity,
+        )
+
+    def submit(self, text: str, observation: _DestinationObservation, /) -> bool:
+        if not text or self.observe() != observation:
+            return False
+        if self.write(text) != len(text):
+            return False
+        self.flush()
+        return True
 
     def write(self, text: str) -> int:
         self.write_calls.append(text)

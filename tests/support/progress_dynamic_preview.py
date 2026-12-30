@@ -19,7 +19,11 @@ import time
 from collections.abc import Sequence
 from typing import Literal
 
-from afyna._progress_display import _ProgressDisplay, _ProgressGate
+from afyna._progress_display import (
+    _OptionalStderrDestination,
+    _ProgressDisplay,
+    _ProgressGate,
+)
 from afyna.discovery import FileDiscoveryProgress
 from afyna.metadata_inventory import MetadataInventoryProgress
 
@@ -71,7 +75,7 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = _parse_args(argv)
-    display = _ProgressDisplay(sys.stderr)
+    display = _ProgressDisplay(_OptionalStderrDestination())
     gate = _ProgressGate(display)
     status = 0
     try:

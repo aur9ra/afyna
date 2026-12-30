@@ -11,8 +11,10 @@ have passed. Rich startup and shutdown output stays in memory.
 import codecs
 import io
 import os
+import sys
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from rich.cells import cell_len
@@ -30,12 +32,173 @@ _ProgressActivity = (
 _ProgressActivityKind = Literal["discovery", "metadata", "grouping"]
 _SUPPORTED_ENCODINGS = frozenset({"utf-8", "ascii"})
 _ORDINARY_UPDATE_INTERVAL_SECONDS = 0.1
+_STANDARD_STDERR_DESCRIPTOR = 2
+
+
+def _supported_codec_name(encoding: object) -> str | None:
+    if not isinstance(encoding, str) or not encoding:
+        return None
+    try:
+        codec_name = codecs.lookup(encoding).name
+    except (LookupError, ValueError):
+        return None
+    if codec_name not in _SUPPORTED_ENCODINGS:
+        return None
+    return codec_name
+
+
+@dataclass(frozen=True)
+class _DestinationObservation:
+    descriptor: int
+    geometry: tuple[int, int]
+    encoding: str
+    identity: object
 
 
 class _Destination(Protocol):
-    def write(self, text: str, /) -> int: ...
+    def observe(self) -> _DestinationObservation | None: ...
 
-    def flush(self) -> None: ...
+    def submit(
+        self, operation: str, observation: _DestinationObservation, /
+    ) -> bool: ...
+
+
+def _has_instance_stream_overrides(instance: object) -> bool:
+    attributes = vars(instance)
+    return (
+        "write" in attributes
+        or "flush" in attributes
+        or "fileno" in attributes
+    )
+
+
+def _standard_stderr_raw_file(stream: object) -> io.FileIO | None:
+    if type(stream) is not io.TextIOWrapper or _has_instance_stream_overrides(
+        stream
+    ):
+        return None
+    buffer = getattr(stream, "buffer", None)
+    if type(buffer) is io.FileIO:
+        # unbuffered standard streams such as CPython's ``-u`` mode
+        return None if _has_instance_stream_overrides(buffer) else buffer
+    if type(buffer) is not io.BufferedWriter or _has_instance_stream_overrides(
+        buffer
+    ):
+        return None
+    raw = getattr(buffer, "raw", None)
+    if type(raw) is not io.FileIO or _has_instance_stream_overrides(raw):
+        return None
+    return raw
+
+
+@dataclass(frozen=True)
+class _PhysicalStderrSelection:
+    """One validated descriptor-transparent process-stderr selection."""
+
+    stream: object
+    descriptor: int
+    target: tuple[int, int, int, int]
+
+
+class _OptionalStderrDestination:
+    """Deliver optional operations directly to borrowed, validated stderr.
+
+    Stderr is assumed stable while a frame is owned. One exact required-delivery
+    wrapper around canonical ``sys.__stderr__`` is transparent; optional
+    operations never enter its buffered path or failure accounting. Delivery
+    revalidates the prior observation and performs one strict synchronous write
+    with no flush, retry, or fallback destination.
+    """
+
+    @staticmethod
+    def _unwrap_required_delivery(stream: object) -> object | None:
+        from .cli import _DeliveryStream
+
+        if type(stream) is _DeliveryStream:
+            if "write" in vars(stream) or "flush" in vars(stream):
+                return None
+            return stream.stream
+        return stream
+
+    def _select_stream(self, stderr: object) -> _PhysicalStderrSelection | None:
+        if os.name != "posix":
+            return None
+        stream = self._unwrap_required_delivery(stderr)
+        # only canonical standard process stderr is descriptor-transparent;
+        # replacements and nested wrappers are ambiguous and fail closed
+        if stream is None or stream is not getattr(sys, "__stderr__", None):
+            return None
+        raw = _standard_stderr_raw_file(stream)
+        if raw is None or not isinstance(stream, io.TextIOWrapper):
+            return None
+        # read the underlying FileIO descriptor through built-in methods so
+        # instance overrides or a mismatched wrapper cannot lie about the target
+        try:
+            raw_descriptor = io.FileIO.fileno(raw)
+            stream_descriptor = io.TextIOWrapper.fileno(stream)
+        except (OSError, ValueError):
+            return None
+        if (
+            raw_descriptor != stream_descriptor
+            or raw_descriptor != _STANDARD_STDERR_DESCRIPTOR
+        ):
+            return None
+        try:
+            metadata = os.fstat(raw_descriptor)
+        except OSError:
+            return None
+        return _PhysicalStderrSelection(
+            stream=stream,
+            descriptor=raw_descriptor,
+            target=(
+                metadata.st_dev,
+                metadata.st_ino,
+                metadata.st_mode,
+                metadata.st_rdev,
+            ),
+        )
+
+    def observe(self) -> _DestinationObservation | None:
+        selection = self._select_stream(sys.stderr)
+        if selection is None:
+            return None
+        descriptor = selection.descriptor
+        try:
+            if not os.isatty(descriptor):
+                return None
+            terminal_size = os.get_terminal_size(descriptor)
+        except (OSError, ValueError):
+            return None
+        if terminal_size.columns <= 1 or terminal_size.lines <= 0:
+            return None
+        encoding = _supported_codec_name(
+            getattr(selection.stream, "encoding", None)
+        )
+        if encoding is None:
+            return None
+        return _DestinationObservation(
+            descriptor=descriptor,
+            geometry=(terminal_size.columns - 1, terminal_size.lines),
+            encoding=encoding,
+            # preserve both the Python stream object and the kernel target
+            identity=selection,
+        )
+
+    def submit(
+        self, operation: str, observation: _DestinationObservation, /
+    ) -> bool:
+        if not operation or self.observe() != observation:
+            return False
+        try:
+            payload = operation.encode(observation.encoding, "strict")
+        except UnicodeEncodeError:
+            # a frame outside the destination encoding is never substituted
+            return False
+        try:
+            written = os.write(observation.descriptor, payload)
+        except OSError:
+            return False
+        return written == len(payload)
 
 
 class _LiveSession:
@@ -99,6 +262,7 @@ class _ProgressDisplay:
         self._session: _LiveSession | None = None
         self._owned_geometry: tuple[int, int] | None = None
         self._owned_no_color: bool | None = None
+        self._owned_destination_identity: object | None = None
         self._last_frame: str | None = None
         self._abandoned = False
         self._retired = False
@@ -107,28 +271,35 @@ class _ProgressDisplay:
         if self._retired or self._abandoned:
             return
 
-        geometry = self._destination_geometry()
-        encoding = self._destination_encoding()
-        no_color = os.environ.get("NO_COLOR", "") != ""
-        if geometry is None or encoding is None:
+        try:
+            observation = self._observe_destination()
+        except BaseException:
+            self._abandon()
+            raise
+        if observation is None:
             if self._session is not None:
                 self._abandon()
             return
 
-        usable_width, height = geometry
-        if self._session is not None and geometry != self._owned_geometry:
-            # TODO: investigate safe resize/reflow recovery. After a shrink and
-            # regrowth the old region may be stale, so clearing it from
-            # remembered geometry is not known to be safe.
-            self._abandon()
-            return
-
-        if self._session is not None and no_color != self._owned_no_color:
-            # a style-mode change needs a fresh in-memory console, but the
-            # unchanged geometry still lets us clear the owned region safely
-            self._clear_owned_frame()
-            if self._abandoned:
+        usable_width, height = observation.geometry
+        encoding = observation.encoding
+        no_color = os.environ.get("NO_COLOR", "") != ""
+        if self._session is not None:
+            if observation.identity != self._owned_destination_identity:
+                self._abandon()
                 return
+            if observation.geometry != self._owned_geometry:
+                # TODO: investigate safe resize/reflow recovery. after a shrink
+                # and regrowth the old region may be stale, so clearing it from
+                # remembered geometry is not known to be safe
+                self._abandon()
+                return
+            if no_color != self._owned_no_color:
+                # a style-mode change needs a fresh in-memory console, but the
+                # unchanged destination and geometry still allow clearing
+                self._clear_owned_frame(observation)
+                if self._abandoned:
+                    return
 
         frame = _format_progress_frame(
             progress,
@@ -138,15 +309,15 @@ class _ProgressDisplay:
         )
         if self._session is not None:
             if frame is None or not self._can_encode_frame(frame, encoding):
-                self._clear_owned_frame()
+                self._clear_owned_frame(observation)
                 return
             if frame == self._last_frame:
                 return
             renderable = Text.from_ansi(frame)
             if not self._fits(renderable, width=usable_width, height=height):
-                self._clear_owned_frame()
+                self._clear_owned_frame(observation)
                 return
-            self._refresh_owned(renderable, frame)
+            self._refresh_owned(renderable, frame, observation)
             return
 
         if frame is None or not self._can_encode_frame(frame, encoding):
@@ -157,9 +328,8 @@ class _ProgressDisplay:
         self._start_owned(
             renderable,
             frame,
-            width=usable_width,
-            height=height,
             no_color=no_color,
+            observation=observation,
         )
 
     def retire(self) -> None:
@@ -168,14 +338,21 @@ class _ProgressDisplay:
         self._retired = True
         if self._abandoned or self._session is None:
             return
-        geometry = self._destination_geometry()
-        encoding = self._destination_encoding()
-        if geometry is None or encoding is None or geometry != self._owned_geometry:
+        try:
+            observation = self._observe_destination()
+            if (
+                observation is None
+                or observation.identity != self._owned_destination_identity
+                or observation.geometry != self._owned_geometry
+            ):
+                self._abandon()
+                return
+            self._clear_owned_frame(observation)
+        except BaseException:
             self._abandon()
-            return
-        self._clear_owned_frame()
+            raise
 
-    def _destination_geometry(self) -> tuple[int, int] | None:
+    def _observe_destination(self) -> _DestinationObservation | None:
         # Rich Live declines control updates on dumb or explicitly
         # non-interactive terminals; do not mistake its empty operation for a
         # failed delivery after a session has already been created
@@ -183,40 +360,7 @@ class _ProgressDisplay:
             return None
         if os.environ.get("TTY_INTERACTIVE") == "0":
             return None
-
-        isatty = getattr(self._destination, "isatty", None)
-        if isatty is None:
-            return None
-        try:
-            if not isatty():
-                return None
-        except (OSError, ValueError):
-            return None
-
-        fileno = getattr(self._destination, "fileno", None)
-        if fileno is None:
-            return None
-        try:
-            descriptor = fileno()
-            terminal_size = os.get_terminal_size(descriptor)
-        except (OSError, ValueError):
-            return None
-        if terminal_size.columns <= 1 or terminal_size.lines <= 0:
-            return None
-        # reserve one right-edge column for terminal wrap behavior
-        return terminal_size.columns - 1, terminal_size.lines
-
-    def _destination_encoding(self) -> str | None:
-        encoding = getattr(self._destination, "encoding", None)
-        if not isinstance(encoding, str) or not encoding:
-            return None
-        try:
-            codec_name = codecs.lookup(encoding).name
-        except (LookupError, ValueError):
-            return None
-        if codec_name not in _SUPPORTED_ENCODINGS:
-            return None
-        return codec_name
+        return self._destination.observe()
 
     @staticmethod
     def _can_encode_frame(frame: str, encoding: str) -> bool:
@@ -236,10 +380,10 @@ class _ProgressDisplay:
         renderable: Text,
         frame: str,
         *,
-        width: int,
-        height: int,
         no_color: bool,
+        observation: _DestinationObservation,
     ) -> None:
+        width, height = observation.geometry
         session = _LiveSession(width=width, height=height, no_color=no_color)
         try:
             operation = session.refresh(renderable)
@@ -247,12 +391,18 @@ class _ProgressDisplay:
             session.stop()
             raise
         self._session = session
-        if self._deliver(operation):
-            self._owned_geometry = (width, height)
+        self._owned_destination_identity = observation.identity
+        if self._deliver(operation, observation):
+            self._owned_geometry = observation.geometry
             self._owned_no_color = no_color
             self._last_frame = frame
 
-    def _refresh_owned(self, renderable: Text, frame: str) -> None:
+    def _refresh_owned(
+        self,
+        renderable: Text,
+        frame: str,
+        observation: _DestinationObservation,
+    ) -> None:
         session = self._session
         assert session is not None
         try:
@@ -260,10 +410,10 @@ class _ProgressDisplay:
         except BaseException:
             self._abandon()
             raise
-        if self._deliver(operation):
+        if self._deliver(operation, observation):
             self._last_frame = frame
 
-    def _clear_owned_frame(self) -> None:
+    def _clear_owned_frame(self, observation: _DestinationObservation) -> None:
         session = self._session
         assert session is not None
         try:
@@ -271,32 +421,35 @@ class _ProgressDisplay:
         except BaseException:
             self._abandon()
             raise
-        if not self._deliver(operation):
+        if not self._deliver(operation, observation):
             return
         self._session = None
         self._owned_geometry = None
         self._owned_no_color = None
+        self._owned_destination_identity = None
         self._last_frame = None
         session.stop()
 
-    def _deliver(self, operation: str) -> bool:
-        # Rich has already advanced its rendering state; only a complete write
-        # and flush can establish trusted ownership of the generated operation
+    def _deliver(
+        self, operation: str, observation: _DestinationObservation
+    ) -> bool:
+        # Rich has already advanced its rendering state; only a complete
+        # physical submission to the observed destination establishes trusted
+        # ownership of the operation
         if not operation:
             self._abandon()
             return False
         try:
-            written = self._destination.write(operation)
-            if written != len(operation):
-                self._abandon()
-                return False
-            self._destination.flush()
+            delivered = self._destination.submit(operation, observation)
         except OSError:
             self._abandon()
             return False
         except BaseException:
             self._abandon()
             raise
+        if not delivered:
+            self._abandon()
+            return False
         return True
 
     def _abandon(self) -> None:
@@ -305,6 +458,7 @@ class _ProgressDisplay:
         self._session = None
         self._owned_geometry = None
         self._owned_no_color = None
+        self._owned_destination_identity = None
         self._last_frame = None
         if session is not None:
             session.stop()
