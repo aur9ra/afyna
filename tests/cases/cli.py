@@ -44,7 +44,7 @@ def test_empty_inventory_shows_both_primary_zero_counts():
     report = _format(inventory, Path("/music"))
 
     assert report.coverage == _framed(
-        "Files discovered: 0   Metadata observed: 0", "Elapsed: 00:00:00"
+        "Files discovered: 0   Metadata observed: 0", "Elapsed: 00:00"
     )
     assert report.diagnostics is None
 
@@ -70,7 +70,7 @@ def test_all_success_counts_populated_absent_and_empty_metadata():
     report = _format(inventory, Path("/music"))
 
     assert report.coverage == _framed(
-        "Files discovered: 3   Metadata observed: 3", "Elapsed: 00:00:00"
+        "Files discovered: 3   Metadata observed: 3", "Elapsed: 00:00"
     )
     assert report.diagnostics is None
 
@@ -84,7 +84,7 @@ def test_unattempted_occurrence_needs_no_diagnostic_or_separator():
     assert report.coverage == _framed(
         "Files discovered: 1   Metadata observed: 0",
         "Not attempted: 1",
-        "Elapsed: 00:00:00",
+        "Elapsed: 00:00",
     )
     assert report.diagnostics is None
 
@@ -101,7 +101,7 @@ def test_metadata_failure_alone_shows_its_count_and_diagnostic():
     assert report.coverage == _framed(
         "Files discovered: 1   Metadata observed: 0",
         "Metadata failures: 1",
-        "Elapsed: 00:00:00",
+        "Elapsed: 00:00",
     )
     rule = "─" * len("Files discovered: 1   Metadata observed: 0")
     assert report.diagnostics == (
@@ -123,7 +123,7 @@ def test_discovery_error_alone_does_not_add_a_discovered_occurrence():
     assert report.coverage == _framed(
         "Files discovered: 0   Metadata observed: 0",
         "Discovery errors: 1",
-        "Elapsed: 00:00:00",
+        "Elapsed: 00:00",
     )
     rule = "─" * len("Files discovered: 0   Metadata observed: 0")
     assert report.diagnostics == (
@@ -175,7 +175,7 @@ def test_mixed_coverage_preserves_order_multiplicity_and_dense_layout():
     assert report.coverage == _framed(
         "Files discovered: 6   Metadata observed: 2",
         "Metadata failures: 3   Not attempted: 1   Discovery errors: 3",
-        "Elapsed: 00:00:00",
+        "Elapsed: 00:00",
     )
     rule = "─" * max(
         len("Files discovered: 6   Metadata observed: 2"),
@@ -355,7 +355,7 @@ def test_larger_counts_use_comma_separators():
     assert report.coverage == _framed(
         "Files discovered: 12,480   Metadata observed: 10,932",
         "Not attempted: 1,548",
-        "Elapsed: 00:00:00",
+        "Elapsed: 00:00",
     )
 
     colored = _format(inventory, Path("/music"), color=True)
@@ -364,7 +364,7 @@ def test_larger_counts_use_comma_separators():
         f"\x1b[2m{rule}\x1b[0m\n"
         "Files discovered: 12,480   Metadata observed: \x1b[32m10,932\x1b[0m\n"
         "Not attempted: \x1b[33m1,548\x1b[0m\n"
-        "Elapsed: \x1b[2m00:00:00\x1b[0m\n"
+        "Elapsed: \x1b[2m00:00\x1b[0m\n"
         f"\x1b[2m{rule}\x1b[0m"
     )
     assert ANSI_SGR.sub("", colored.coverage) == report.coverage
@@ -400,7 +400,7 @@ def test_every_rule_uses_longest_unstyled_coverage_line_width():
     assert plain.coverage == _framed(
         "Files discovered: 15   Metadata observed: 0",
         supplementary,
-        "Elapsed: 01:01:01",
+        "Elapsed: 1:01:01",
     )
     assert plain.diagnostics is not None
     assert plain.diagnostics.startswith(f"{rule}\nDiscovery errors\n│ blocked-0\n")
@@ -428,7 +428,7 @@ def test_source_display_uses_dot_and_falls_back_at_component_boundary():
     assert report.coverage == _framed(
         "Files discovered: 0   Metadata observed: 0",
         "Discovery errors: 2",
-        "Elapsed: 00:00:00",
+        "Elapsed: 00:00",
     )
     assert report.diagnostics is not None
     assert report.diagnostics.endswith(
@@ -575,7 +575,7 @@ def test_colored_coverage_assigns_foregrounds_to_nonzero_counts_only():
         f"{rule}\n"
         "Files discovered: 4   Metadata observed: 1\n"
         "Metadata failures: 2   Not attempted: 1   Discovery errors: 3\n"
-        "Elapsed: 00:00:00\n"
+        "Elapsed: 00:00\n"
         f"{rule}"
     )
     assert colored.coverage == (
@@ -584,7 +584,7 @@ def test_colored_coverage_assigns_foregrounds_to_nonzero_counts_only():
         "Metadata failures: \x1b[91m2\x1b[0m   "
         "Not attempted: \x1b[33m1\x1b[0m   "
         "Discovery errors: \x1b[91m3\x1b[0m\n"
-        "Elapsed: \x1b[2m00:00:00\x1b[0m\n"
+        "Elapsed: \x1b[2m00:00\x1b[0m\n"
         f"\x1b[2m{rule}\x1b[0m"
     )
     assert ANSI_SGR.sub("", colored.coverage) == plain.coverage
@@ -597,7 +597,7 @@ def test_colored_coverage_leaves_zero_counts_and_discovered_count_unstyled():
     assert empty.coverage == (
         f"\x1b[2m{rule}\x1b[0m\n"
         "Files discovered: 0   Metadata observed: 0\n"
-        "Elapsed: \x1b[2m00:00:00\x1b[0m\n"
+        "Elapsed: \x1b[2m00:00\x1b[0m\n"
         f"\x1b[2m{rule}\x1b[0m"
     )
     assert empty.diagnostics is None
@@ -612,26 +612,30 @@ def test_colored_coverage_leaves_zero_counts_and_discovered_count_unstyled():
         f"\x1b[2m{rule}\x1b[0m\n"
         "Files discovered: 1   Metadata observed: 0\n"
         "Not attempted: \x1b[33m1\x1b[0m\n"
-        "Elapsed: \x1b[2m00:00:00\x1b[0m\n"
+        "Elapsed: \x1b[2m00:00\x1b[0m\n"
         f"\x1b[2m{rule}\x1b[0m"
     )
     assert ANSI_SGR.sub("", skipped.coverage) == (
         f"{rule}\nFiles discovered: 1   Metadata observed: 0\n"
-        f"Not attempted: 1\nElapsed: 00:00:00\n{rule}"
+        f"Not attempted: 1\nElapsed: 00:00\n{rule}"
     )
 
 
 @pytest.mark.parametrize(
     ("duration", "expected"),
     (
-        (0.0, "00:00:00"),
-        (0.49, "00:00:00"),
-        (0.5, "00:00:01"),
-        (0.49999999999999994, "00:00:00"),
-        (2.5, "00:00:03"),
-        (59.4, "00:00:59"),
-        (59.5, "00:01:00"),
-        (3599.5, "01:00:00"),
+        (0.0, "00:00"),
+        (0.49, "00:00"),
+        (0.5, "00:01"),
+        (0.49999999999999994, "00:00"),
+        (2.5, "00:03"),
+        (59.4, "00:59"),
+        (59.5, "01:00"),
+        (200.0, "03:20"),
+        (3599.4, "59:59"),
+        (3600.0, "1:00:00"),
+        (3599.5, "1:00:00"),
+        (3852.0, "1:04:12"),
         (86399.4, "23:59:59"),
         (86399.5, "24:00:00"),
         (25 * 3600 + 1, "25:00:01"),
@@ -650,7 +654,7 @@ def test_elapsed_line_sits_inside_rules_after_counts_even_when_widest():
     # 28-digit hour field makes the elapsed line wider than the primary count line
     hours = 10**27
     huge_hours = _assemble_inspection_stderr(prepared, hours * 3600)
-    huge_elapsed = f"Elapsed: {hours:02d}:00:00"
+    huge_elapsed = f"Elapsed: {hours}:00:00"
     huge_rule = "─" * len(huge_elapsed)
     assert huge_hours.coverage == (
         f"{huge_rule}\n"
@@ -662,6 +666,6 @@ def test_elapsed_line_sits_inside_rules_after_counts_even_when_widest():
     colored = _assemble_inspection_stderr(prepared, 3661.5, color=True)
     plain = _assemble_inspection_stderr(prepared, 3661.5)
     assert plain.coverage == _framed(
-        "Files discovered: 0   Metadata observed: 0", "Elapsed: 01:01:02"
+        "Files discovered: 0   Metadata observed: 0", "Elapsed: 1:01:02"
     )
     assert ANSI_SGR.sub("", colored.coverage) == plain.coverage

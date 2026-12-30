@@ -106,7 +106,7 @@ def test_main_uses_process_argv_and_completes_delivery_beyond_ordering_flushes(
 
     assert stderr.value.startswith("─")
     assert "Not attempted: 1" in stderr.value
-    assert re.search(r"(?m)^Elapsed: \d{2,}:\d{2}:\d{2}$", stderr.value)
+    assert re.search(r"(?m)^Elapsed: (?:\d{2}:\d{2}|\d+:\d{2}:\d{2})$", stderr.value)
     assert stdout.value.startswith("Album grouping\n")
     assert "Elapsed:" not in stdout.value
     # clean _run_inspection flushes stderr once and leaves stdout unflushed
@@ -124,7 +124,7 @@ def test_main_with_diagnostics_completes_final_stderr_flush(tmp_path, monkeypatc
     assert cli.main() == 1
 
     assert "Discovery errors" in stderr.value
-    assert re.search(r"(?m)^Elapsed: \d{2,}:\d{2}:\d{2}$", stderr.value)
+    assert re.search(r"(?m)^Elapsed: (?:\d{2}:\d{2}|\d+:\d{2}:\d{2})$", stderr.value)
     assert stdout.value.startswith("Album grouping\n")
     assert "Elapsed:" not in stdout.value
     assert stderr.flush_attempts == 2
@@ -414,7 +414,7 @@ def test_subprocess_ordinary_inspection_preserves_reports_and_statuses(tmp_path)
     assert result.returncode == 0
     assert re.search(
         r"Files discovered: 0   Metadata observed: 0\n"
-        r"Elapsed: \d{2,}:\d{2}:\d{2}\n"
+        r"Elapsed: (?:\d{2}:\d{2}|\d+:\d{2}:\d{2})\n"
         r"─+\n",
         result.stderr.decode(),
     )

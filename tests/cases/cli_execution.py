@@ -87,7 +87,7 @@ def test_real_mixed_source_emits_coverage_and_compact_grouping(tmp_path, capsys)
     assert captured.err.startswith("─")
     assert "Files discovered: 4   Metadata observed: 2" in captured.err
     assert "Metadata failures: 1   Not attempted: 1" in captured.err
-    assert re.search(r"(?m)^Elapsed: \d{2,}:\d{2}:\d{2}$", captured.err)
+    assert re.search(r"(?m)^Elapsed: (?:\d{2}:\d{2}|\d+:\d{2}:\d{2})$", captured.err)
     assert "Elapsed:" not in captured.out
     assert "\nMetadata failures\n│ bad.flac\n" in captured.err
     assert captured.out.startswith("Album grouping\n")
@@ -141,8 +141,7 @@ def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(
     rule = "─" * len("Files discovered: 0   Metadata observed: 0")
     assert empty_status == 0
     assert empty_captured.err == (
-        f"{rule}\nFiles discovered: 0   Metadata observed: 0\n"
-        f"Elapsed: 00:00:00\n{rule}\n"
+        f"{rule}\nFiles discovered: 0   Metadata observed: 0\nElapsed: 00:00\n{rule}\n"
     )
     assert empty_captured.out == (
         "Album grouping\n"
@@ -159,7 +158,7 @@ def test_empty_and_missing_sources_emit_grouping_and_differ_in_status(
         f"{rule}\n"
         "Files discovered: 0   Metadata observed: 0\n"
         "Discovery errors: 1\n"
-        "Elapsed: 00:00:04\n"
+        "Elapsed: 00:04\n"
         f"{rule}\n"
         f"{rule}\n"
         "Discovery errors\n"
@@ -183,7 +182,7 @@ def test_unattempted_only_source_emits_no_diagnostic_block(tmp_path, capsys):
     assert captured.err.count("─") == 2 * len(
         "Files discovered: 1   Metadata observed: 0"
     )
-    assert re.search(r"\nElapsed: \d{2,}:\d{2}:\d{2}\n", captured.err)
+    assert re.search(r"\nElapsed: (?:\d{2}:\d{2}|\d+:\d{2}:\d{2})\n", captured.err)
 
 
 def test_execution_hands_off_original_evidence_and_preserves_multiplicity(
@@ -337,7 +336,7 @@ def test_clean_writes_and_flushes_cover_stderr_then_stdout_without_final_flush(
         f"{rule}\n"
         "Files discovered: 1   Metadata observed: 0\n"
         "Not attempted: 1\n"
-        "Elapsed: 00:00:00\n"
+        "Elapsed: 00:00\n"
         f"{rule}\n"
     ]
     assert len(stdout.writes) == 1
@@ -376,7 +375,7 @@ def test_diagnostics_flush_stdout_before_final_stderr_write(
         f"{rule}\n"
         "Files discovered: 0   Metadata observed: 0\n"
         "Discovery errors: 1\n"
-        "Elapsed: 00:01:00\n"
+        "Elapsed: 01:00\n"
         f"{rule}\n"
     )
     assert stderr.writes[1] == (
@@ -427,7 +426,7 @@ def test_shared_buffered_pipe_receives_coverage_grouping_diagnostics_order(
         f"{rule}\n"
         "Files discovered: 0   Metadata observed: 0\n"
         "Discovery errors: 1\n"
-        "Elapsed: 00:00:00\n"
+        "Elapsed: 00:00\n"
         f"{rule}\n"
         "Album grouping\n"
         "0 candidates - 0 proposed, 0 unresolved\n"
@@ -520,10 +519,13 @@ def test_stream_colors_follow_their_own_terminal_and_no_color(
     assert "Elapsed:" not in stdout.value
     if stderr_color:
         assert re.search(
-            r"(?m)^Elapsed: \x1b\[2m\d{2,}:\d{2}:\d{2}\x1b\[0m$", stderr.value
+            r"(?m)^Elapsed: \x1b\[2m(?:\d{2}:\d{2}|\d+:\d{2}:\d{2})\x1b\[0m$",
+            stderr.value,
         )
     else:
-        assert re.search(r"(?m)^Elapsed: \d{2,}:\d{2}:\d{2}$", stderr.value)
+        assert re.search(
+            r"(?m)^Elapsed: (?:\d{2}:\d{2}|\d+:\d{2}:\d{2})$", stderr.value
+        )
 
 
 def test_colored_streams_strip_to_exact_plain_stream_output(tmp_path, monkeypatch):
@@ -759,5 +761,5 @@ def test_monotonic_interval_boundaries_cover_work_and_preparation_only(monkeypat
         "flush:stderr",
         "write:stdout",
     ]
-    assert "\nElapsed: \x1b[2m00:02:30\x1b[0m\n" in stderr.value
+    assert "\nElapsed: \x1b[2m02:30\x1b[0m\n" in stderr.value
     assert stdout.value == grouping_outputs[0] + "\n"

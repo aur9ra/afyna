@@ -3,8 +3,8 @@
 """Render synthetic progress frames for terminal inspection.
 
 Every run also ends with metadata counter-layout boundaries at a fixed timer
-(00:00:12) and total (1,000): the ordinary layouts at widths 32 and 24, the
-exact two-cell cutoff at 26 versus 25, and the bar boundary at 23 versus 22.
+(1:00:00) and total (1,000): the ordinary layouts at widths 32 and 24, the
+exact two-cell cutoff at 25 versus 24, and the bar boundary at 23 versus 22.
 All barless frames (discovery, grouping, width-22 metadata, and empty 0/0)
 have exactly two rows.
 Two long-counter cases at width 24 follow: a 24-cell counter fitting beside
@@ -41,10 +41,10 @@ _SCENARIOS: tuple[tuple[str, _ScenarioProgress, float], ...] = (
     ("grouping and report preparation", "grouping", 25.6),
 )
 
-# fixed timer renders as 00:00:12; 250 shows a shorter actual counter while
-# 1,000 shows the widest counter with the exact two-cell gap at width 26
-_BOUNDARY_ELAPSED_SECONDS = 12.0
-_BOUNDARY_WIDTHS = (32, 24, 26, 25, 23, 22)
+# fixed timer renders as 1:00:00; 250 shows a shorter actual counter while
+# 1,000 shows the widest counter with the exact two-cell gap at width 25
+_BOUNDARY_ELAPSED_SECONDS = 3600.0
+_BOUNDARY_WIDTHS = (32, 24, 25, 23, 22)
 _BOUNDARY_PROCESSED = (250, 1000)
 
 # at width 24 the bar is 19 cells: the first counter is 24 cells and fits
@@ -99,7 +99,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _print_scenario(title, progress, elapsed_seconds, args.width, color)
 
     print()
-    print("=== metadata counter layout boundaries (timer 00:00:12, total 1,000) ===")
+    print("=== metadata counter layout boundaries (timer 1:00:00, total 1,000) ===")
     for width in _BOUNDARY_WIDTHS:
         for processed in _BOUNDARY_PROCESSED:
             print()
@@ -112,7 +112,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
 
     print()
-    print("=== metadata long counter (width=24, bar 19 cells, timer 00:00:12) ===")
+    print("=== metadata long counter (width=24, bar 19 cells, timer 1:00:00) ===")
     for processed in _LONG_COUNTER_PROCESSED:
         print()
         _print_scenario(
