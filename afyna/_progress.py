@@ -19,6 +19,7 @@ from .metadata_inventory import MetadataInventoryProgress
 _PREFERRED_INTERIOR_CELLS = 32
 
 _DISCOVERY_LABEL = "Discovering files..."
+_DISCOVERY_COUNT_CELLS = 8
 _METADATA_LABEL = "Reading metadata..."
 _GROUPING_LABEL = "Grouping..."
 
@@ -89,10 +90,16 @@ def _format_progress_frame(
 
     if isinstance(progress, FileDiscoveryProgress):
         counts = f"{progress.discovered_occurrences:,}"
-        bottom_plain = f"{elapsed}  {counts}"
-        if width < max(len(_DISCOVERY_LABEL), len(bottom_plain)):
+        unpadded = f"{elapsed}  {counts}"
+        if width < max(len(_DISCOVERY_LABEL), len(unpadded)):
             return None
-        return "\n".join((_DISCOVERY_LABEL, dim_elapsed + "  " + counts))
+        # the right edge stays anchored to the timer rather than the frame;
+        # only alignment padding gives way when the usable width is tight
+        padding = min(
+            max(0, _DISCOVERY_COUNT_CELLS - len(counts)), width - len(unpadded)
+        )
+        bottom = dim_elapsed + "  " + " " * padding + counts
+        return "\n".join((_DISCOVERY_LABEL, bottom))
 
     if isinstance(progress, MetadataInventoryProgress):
         processed = progress.processed_occurrences

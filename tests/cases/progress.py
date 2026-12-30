@@ -35,13 +35,72 @@ def _plain(frame: str | None) -> str:
 def test_discovery_frame_has_label_cumulative_count_and_dim_elapsed():
     record = FileDiscoveryProgress(1234)
     plain = _format_progress_frame(record, elapsed_seconds=3.5, width=32, color=False)
-    assert plain == "Discovering files...\n00:04  1,234"
+    assert plain == "Discovering files...\n00:04     1,234"
 
     colored = _format_progress_frame(record, elapsed_seconds=3.5, width=32, color=True)
     assert _plain(colored) == plain
-    assert colored == ("Discovering files...\n\x1b[2m00:04\x1b[0m  1,234")
+    assert colored == ("Discovering files...\n\x1b[2m00:04\x1b[0m     1,234")
     assert record == FileDiscoveryProgress(1234)
     assert "/" not in plain and "%" not in plain
+
+
+def test_discovery_count_keeps_stable_right_edge_as_digits_grow():
+    for count, expected_bottom in (
+        (7, "00:04         7"),
+        (42, "00:04        42"),
+        (1234, "00:04     1,234"),
+        (123_456, "00:04   123,456"),
+    ):
+        frame = _format_progress_frame(
+            FileDiscoveryProgress(count),
+            elapsed_seconds=3.5,
+            width=32,
+            color=False,
+        )
+        assert frame is not None
+        assert frame == f"Discovering files...\n{expected_bottom}"
+        assert len(expected_bottom) == 15
+        assert expected_bottom.endswith(f"{count:,}")
+
+
+def test_discovery_narrow_width_removes_only_alignment_padding():
+    record = FileDiscoveryProgress(7)
+    wide = _format_progress_frame(
+        record, elapsed_seconds=36_000_000.0, width=21, color=False
+    )
+    tight = _format_progress_frame(
+        record, elapsed_seconds=36_000_000.0, width=20, color=False
+    )
+    assert wide is not None and tight is not None
+    wide_bottom = wide.split("\n")[1]
+    tight_bottom = tight.split("\n")[1]
+    assert wide_bottom == "10000:00:00         7"
+    assert tight_bottom == "10000:00:00        7"
+    assert len(wide_bottom) == 21 and len(tight_bottom) == 20
+    assert tight_bottom.removeprefix("10000:00:00  ") == "      7"
+    assert (
+        _format_progress_frame(
+            record, elapsed_seconds=36_000_000.0, width=19, color=False
+        )
+        is None
+    )
+
+
+def test_discovery_count_wider_than_preferred_field_stays_intact():
+    record = FileDiscoveryProgress(1_000_000)
+    plain = _format_progress_frame(record, elapsed_seconds=3.5, width=32, color=False)
+    colored = _format_progress_frame(record, elapsed_seconds=3.5, width=32, color=True)
+    assert plain == "Discovering files...\n00:04  1,000,000"
+    assert colored == "Discovering files...\n\x1b[2m00:04\x1b[0m  1,000,000"
+
+    huge = FileDiscoveryProgress(10_000_000_000)
+    exact = _format_progress_frame(huge, elapsed_seconds=3.5, width=21, color=False)
+    assert exact is not None
+    assert exact.split("\n")[1] == "00:04  10,000,000,000"
+    assert (
+        _format_progress_frame(huge, elapsed_seconds=3.5, width=20, color=False)
+        is None
+    )
 
 
 @pytest.mark.parametrize(
@@ -437,7 +496,7 @@ def test_formatter_reads_no_clock_environment_or_terminal_and_preserves_inputs(
     metadata = MetadataInventoryProgress(3, 7)
     assert (
         _format_progress_frame(discovery, elapsed_seconds=1.25, width=32, color=False)
-        == "Discovering files...\n00:01  7"
+        == "Discovering files...\n00:01         7"
     )
     assert (
         _format_progress_frame(metadata, elapsed_seconds=1.25, width=32, color=False)
