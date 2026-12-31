@@ -274,7 +274,7 @@ class _ProgressDisplay:
         try:
             observation = self._observe_destination()
         except BaseException:
-            self._abandon()
+            self._abandon_preserving_exception()
             raise
         if observation is None:
             if self._session is not None:
@@ -349,7 +349,7 @@ class _ProgressDisplay:
                 return
             self._clear_owned_frame(observation)
         except BaseException:
-            self._abandon()
+            self._abandon_preserving_exception()
             raise
 
     def _observe_destination(self) -> _DestinationObservation | None:
@@ -388,7 +388,11 @@ class _ProgressDisplay:
         try:
             operation = session.refresh(renderable)
         except BaseException:
-            session.stop()
+            try:
+                session.stop()
+            except BaseException:
+                # teardown failure must not replace the propagating exception
+                pass
             raise
         self._session = session
         self._owned_destination_identity = observation.identity
@@ -408,7 +412,7 @@ class _ProgressDisplay:
         try:
             operation = session.refresh(renderable)
         except BaseException:
-            self._abandon()
+            self._abandon_preserving_exception()
             raise
         if self._deliver(operation, observation):
             self._last_frame = frame
@@ -419,7 +423,7 @@ class _ProgressDisplay:
         try:
             operation = session.clear()
         except BaseException:
-            self._abandon()
+            self._abandon_preserving_exception()
             raise
         if not self._deliver(operation, observation):
             return
@@ -445,12 +449,19 @@ class _ProgressDisplay:
             self._abandon()
             return False
         except BaseException:
-            self._abandon()
+            self._abandon_preserving_exception()
             raise
         if not delivered:
             self._abandon()
             return False
         return True
+
+    def _abandon_preserving_exception(self) -> None:
+        # teardown failure must not replace the propagating exception
+        try:
+            self._abandon()
+        except BaseException:
+            pass
 
     def _abandon(self) -> None:
         self._abandoned = True
