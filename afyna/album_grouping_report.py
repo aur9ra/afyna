@@ -3,12 +3,18 @@
 """Album grouping reports for the terminal."""
 
 import re
-import unicodedata
 
 from .album_candidate_artist_evidence import (
     AlbumCandidateArtistEvidence,
     ArtistCreditEvidenceCount,
     summarize_album_candidate_artist_evidence,
+)
+from .album_grouping_presentation import (
+    compact_proposal_description,
+    has_comma_list_collision,
+    literal,
+    proposal_credits,
+    proposal_order_key,
 )
 from .album_grouping_proposals import (
     AlbumArtistCreditSetGroupingProposal,
@@ -22,74 +28,17 @@ _EVIDENCE_STRUCTURAL_LITERALS = frozenset({"absent", "blank", "blank only"})
 _EVIDENCE_COUNT = re.compile(r"\(\d+\)")
 
 
-def _has_comma_list_collision(value: str) -> bool:
-    return ", " in value or value.endswith(",")
-
-
-def _contains_dash_delimiter(value: str) -> bool:
-    return " — " in value
-
-
 def _has_evidence_collision(value: str) -> bool:
     return (
         value in _EVIDENCE_STRUCTURAL_LITERALS
-        or _has_comma_list_collision(value)
+        or has_comma_list_collision(value)
         or any(character in value for character in "[];")
         or _EVIDENCE_COUNT.search(value) is not None
     )
 
 
-def _literal(value: str, *, quote: bool = False) -> str:
-    """Quote and escape metadata when unsafe or required by display context."""
-    leading_whitespace_end = len(value) - len(value.lstrip())
-    trailing_whitespace_start = len(value.rstrip())
-    natural_characters = [
-        character.isprintable()
-        or (
-            unicodedata.category(character) == "Zs"
-            and leading_whitespace_end <= index < trailing_whitespace_start
-        )
-        for index, character in enumerate(value)
-    ]
-    needs_quotes = (
-        quote
-        or not value
-        or value != value.strip()
-        or any(character in value for character in ("\\", '"'))
-        or not all(natural_characters)
-    )
-    if not needs_quotes:
-        return value
-    # repr chooses its own quote style; force double quotes for stable boundaries
-    escaped = []
-    for index, character in enumerate(value):
-        if character == '"':
-            escaped.append('\\"')
-        elif character == "\\":
-            escaped.append("\\\\")
-        elif natural_characters[index]:
-            escaped.append(character)
-        else:
-            escaped.append(ascii(character)[1:-1])
-    return '"' + "".join(escaped) + '"'
-
-
 def _evidence_credit(value: str) -> str:
-    return _literal(value, quote=_has_evidence_collision(value))
-
-
-def _compact_proposal_title(value: str) -> str:
-    quote = _contains_dash_delimiter(value) or value.startswith("— ")
-    return _literal(value, quote=quote)
-
-
-def _compact_credit(value: str, *, last: bool) -> str:
-    quote = (
-        _has_comma_list_collision(value)
-        or _contains_dash_delimiter(value)
-        or (last and value.endswith(" —"))
-    )
-    return _literal(value, quote=quote)
+    return literal(value, quote=_has_evidence_collision(value))
 
 
 def _style(text: str, code: str, color: bool) -> str:
@@ -111,18 +60,6 @@ def _summary(result: AlbumGroupingProposalResult) -> list[str]:
         f"{len(outcomes)} {candidate_noun} - {proposed} proposed, {len(outcomes) - proposed} unresolved",
         f"{files} {file_noun} considered - {ungrouped} ungrouped",
     ]
-
-
-def _proposal_credit_key(
-    outcome: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
-) -> tuple[tuple[str, ...], str]:
-    if isinstance(outcome, AlbumArtistCreditSetGroupingProposal):
-        credits = tuple(
-            sorted(credit.casefold() for credit in outcome.stated_album_artist_credits)
-        )
-    else:
-        credits = (outcome.stated_track_artist_credit.casefold(),)
-    return credits, outcome.candidate.album_title.casefold()
 
 
 def _evidence_pattern(pattern: ArtistCreditEvidenceCount, *, color: bool) -> str:
@@ -163,7 +100,7 @@ def _evidence_lines(
 def _unresolved_rows(
     outcome: AlbumCandidateWithoutProposal, *, extended: bool, color: bool
 ) -> list[str]:
-    title = _literal(outcome.candidate.album_title)
+    title = literal(outcome.candidate.album_title)
     count = _style(f" ({len(outcome.candidate.characterizations)})", "2", color)
     heading = f"{_style('?', '33', color)} {title}{count}"
     if not extended:
@@ -177,11 +114,11 @@ def _unresolved_rows(
 def _proposal_label_and_credits(
     outcome: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
 ) -> tuple[str, tuple[str, ...]]:
+    credits = proposal_credits(outcome)
     if isinstance(outcome, AlbumArtistCreditSetGroupingProposal):
-        credits = tuple(sorted(outcome.stated_album_artist_credits))
         label = "Album artist" if len(credits) == 1 else "Album artist credits"
         return label, credits
-    return "Track artist", (outcome.stated_track_artist_credit,)
+    return "Track artist", credits
 
 
 def _proposal_rows(
@@ -194,12 +131,12 @@ def _proposal_rows(
     count = _style(f" ({len(outcome.candidate.characterizations)})", "2", color)
     marker = _style("+", "32", color)
     if extended:
-        title = _literal(outcome.candidate.album_title)
+        title = literal(outcome.candidate.album_title)
         protect_comma = len(credits) > 1
         credit = ", ".join(
-            _literal(
+            literal(
                 value,
-                quote=protect_comma and _has_comma_list_collision(value),
+                quote=protect_comma and has_comma_list_collision(value),
             )
             for value in credits
         )
@@ -207,12 +144,7 @@ def _proposal_rows(
             f"{marker} {title}{count}",
             f"  {_style(label + ':', '2', color)} {credit}",
         ]
-    title = _compact_proposal_title(outcome.candidate.album_title)
-    credit = ", ".join(
-        _compact_credit(value, last=index == len(credits) - 1)
-        for index, value in enumerate(credits)
-    )
-    return [f"{marker} {credit} — {title}{count}"]
+    return [f"{marker} {compact_proposal_description(outcome)}{count}"]
 
 
 def _candidate_rows(
@@ -227,7 +159,7 @@ def _candidate_rows(
             unresolved.append(outcome)
         else:
             proposals.append(outcome)
-    proposals.sort(key=_proposal_credit_key)
+    proposals.sort(key=proposal_order_key)
     unresolved.sort(key=lambda outcome: outcome.candidate.album_title.casefold())
 
     lines = []
