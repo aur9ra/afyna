@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 
-"""Pure terminal progress frames.
+"""Pure four-row terminal progress frames.
 
-Bar-present metadata frames return three newline-separated rows, plus a
-fourth metadata counter row when the widest counter cannot align beneath
-the bar. All other frames return two rows. Frames return ``None`` when the
-caller's usable interior width cannot hold a meaningful unwrapped layout.
+Every active frame has exactly four newline-separated logical rows:
+activity label, optional bar, elapsed time, and counts. Rows that an activity
+does not use remain blank. Frames return ``None`` when meaningful content
+cannot fit without wrapping; optional bar decoration is dropped first.
 The caller owns activity selection, timing, width measurement, and stream
 redraw.
 """
@@ -16,10 +16,10 @@ from ._duration import _format_duration
 from .discovery import FileDiscoveryProgress
 from .metadata_inventory import MetadataInventoryProgress
 
+_REGION_ROWS = 4
 _PREFERRED_INTERIOR_CELLS = 32
 
 _DISCOVERY_LABEL = "Discovering files..."
-_DISCOVERY_COUNT_CELLS = 8
 _METADATA_LABEL = "Reading metadata..."
 _GROUPING_LABEL = "Grouping..."
 
@@ -78,59 +78,54 @@ def _format_progress_frame(
     elapsed_seconds: float,
     width: int,
     color: bool,
+    bar: bool = True,
 ) -> str | None:
-    """Render the caller-selected activity at ``width`` interior cells.
+    """Render the caller-selected activity as four logical rows at ``width``.
 
     ``"grouping"`` is an explicit grouping/report-preparation activity; it is
     never inferred from a metadata record reaching ``N/N``. Width checks count
     code points, treating labels and bar glyphs as single-cell characters.
+    ``bar`` allows a caller to omit optional bar decoration for a destination
+    that cannot encode its glyphs.
     """
     elapsed = _format_duration(elapsed_seconds)
-    dim_elapsed = _style(elapsed, "2", color)
 
     if isinstance(progress, FileDiscoveryProgress):
+        label = _DISCOVERY_LABEL
         counts = f"{progress.discovered_occurrences:,}"
-        unpadded = f"{elapsed}  {counts}"
-        if width < max(len(_DISCOVERY_LABEL), len(unpadded)):
-            return None
-        # the right edge stays anchored to the timer rather than the frame;
-        # only alignment padding gives way when the usable width is tight
-        padding = min(
-            max(0, _DISCOVERY_COUNT_CELLS - len(counts)), width - len(unpadded)
+    elif isinstance(progress, MetadataInventoryProgress):
+        label = _METADATA_LABEL
+        counts = (
+            f"{progress.processed_occurrences:,}/"
+            f"{progress.total_occurrences:,}"
         )
-        bottom = dim_elapsed + "  " + " " * padding + counts
-        return "\n".join((_DISCOVERY_LABEL, bottom))
+    else:
+        label = _GROUPING_LABEL
+        counts = ""
 
-    if isinstance(progress, MetadataInventoryProgress):
-        processed = progress.processed_occurrences
-        total = progress.total_occurrences
-        counts = f"{processed:,}/{total:,}"
+    bar_row = ""
+    if (
+        isinstance(progress, MetadataInventoryProgress)
+        and bar
+        and progress.total_occurrences > 0
+        and width - _BAR_SUFFIX_CELLS >= _MIN_BAR_CELLS
+    ):
+        bar_width = min(_MAX_BAR_CELLS, width - _BAR_SUFFIX_CELLS)
+        bar_row = _render_bar(
+            progress.processed_occurrences,
+            progress.total_occurrences,
+            bar_width,
+            color,
+        )
 
-        if total > 0 and width - _BAR_SUFFIX_CELLS >= _MIN_BAR_CELLS:
-            bar_width = min(_MAX_BAR_CELLS, width - _BAR_SUFFIX_CELLS)
-            middle = _render_bar(processed, total, bar_width, color)
-            widest_counts = f"{total:,}/{total:,}"
-            if len(elapsed) + 2 + len(widest_counts) <= bar_width:
-                # align the actual counter's last digit with the bar's last
-                # cell, excluding the percentage suffix; the widest counter
-                # only decided that this remains a three-row frame
-                gap = bar_width - len(elapsed) - len(counts)
-                bottom = dim_elapsed + " " * gap + counts
-                return "\n".join((_METADATA_LABEL, middle, bottom))
-            # timer and counter each get a flush-left row; a counter wider
-            # than the bar may still fit within the usable width, so only
-            # the actual counter, never the eventual widest one, decides
-            # whether this frame fits
-            if width < max(len(_METADATA_LABEL), len(elapsed), len(counts)):
-                return None
-            return "\n".join((_METADATA_LABEL, middle, dim_elapsed, counts))
-
-        bottom_plain = f"{elapsed}  {counts}"
-        if width < max(len(_METADATA_LABEL), len(bottom_plain)):
-            return None
-        return "\n".join((_METADATA_LABEL, dim_elapsed + "  " + counts))
-
-    bottom = dim_elapsed
-    if width < max(len(_GROUPING_LABEL), len(elapsed)):
+    if width < max(len(label), len(elapsed), len(counts)):
         return None
-    return "\n".join((_GROUPING_LABEL, bottom))
+
+    rows = (
+        label,
+        bar_row,
+        _style(elapsed, "2", color),
+        counts,
+    )
+    assert len(rows) == _REGION_ROWS
+    return "\n".join(rows)

@@ -3,9 +3,10 @@
 """Run a standalone automatic dynamic progress display preview.
 
 Callbacks run faster than 10 Hz through the synchronous admission gate on the
-actual terminal destination without running inspection. Use ``--cycles`` to
-extend the run while resizing the terminal or checking behavior at the bottom
-of the screen.
+actual terminal destination without running inspection. Each active frame owns
+a fixed four-row region; retirement clears it before the closing permanent
+line. Use ``--cycles`` to extend the run while resizing the terminal or
+checking behavior at the bottom of the screen.
 
 Examples:
     uv run --locked --python 3.13 python -m tests.support.progress_dynamic_preview

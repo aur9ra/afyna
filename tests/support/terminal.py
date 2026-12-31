@@ -7,6 +7,7 @@ from __future__ import annotations
 import fcntl
 import os
 import pty
+import re
 import select
 import struct
 import termios
@@ -16,6 +17,63 @@ from afyna._progress_display import (
     _DestinationObservation,
     _supported_codec_name,
 )
+
+
+_SGR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class VirtualTerminal:
+    """Minimal screen model for the established fixed-region controls."""
+
+    def __init__(self, *, columns: int, rows: int) -> None:
+        self.columns = columns
+        self.rows = rows
+        self.lines = [[" "] * columns for _ in range(rows)]
+        self.row = 0
+        self.column = 0
+
+    def _linefeed(self) -> None:
+        if self.row + 1 < self.rows:
+            self.row += 1
+        else:
+            self.lines.pop(0)
+            self.lines.append([" "] * self.columns)
+
+    def feed(self, text: str) -> None:
+        index = 0
+        while index < len(text):
+            character = text[index]
+            if character == "\r":
+                self.column = 0
+                index += 1
+            elif character == "\n":
+                self._linefeed()
+                index += 1
+            elif character == "\x1b":
+                sgr = _SGR.match(text, index)
+                if sgr is not None:
+                    index = sgr.end()
+                    continue
+                if text.startswith("\x1b[2K", index):
+                    self.lines[self.row] = [" "] * self.columns
+                    index += 4
+                    continue
+                if text.startswith("\x1b[1A", index):
+                    self.row = max(0, self.row - 1)
+                    index += 4
+                    continue
+                raise AssertionError(
+                    f"unsupported terminal control: {text[index:index + 10]!r}"
+                )
+            else:
+                if self.column >= self.columns:
+                    raise AssertionError("row exceeded terminal columns")
+                self.lines[self.row][self.column] = character
+                self.column += 1
+                index += 1
+
+    def text_rows(self) -> list[str]:
+        return ["".join(line).rstrip() for line in self.lines]
 
 
 class PtyTerminal:

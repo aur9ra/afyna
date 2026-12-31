@@ -54,8 +54,19 @@ def _frame(progress: _ProgressActivity, *, columns: int, elapsed_seconds: float)
     return frame
 
 
-def _clear_controls(rows: int) -> str:
-    return "\r\x1b[2K" + "\x1b[1A\x1b[2K" * (rows - 1)
+_CLEAR_REGION = "\r\x1b[2K" + "\x1b[1A\x1b[2K" * 3
+
+
+def _acquire(frame: str) -> str:
+    rows = frame.split("\n")
+    assert len(rows) == 4
+    return "\r\n".join("\r\x1b[2K" + row for row in rows)
+
+
+def _repaint(frame: str) -> str:
+    rows = frame.split("\n")
+    assert len(rows) == 4
+    return _CLEAR_REGION + "\r\n".join(rows)
 
 
 def _install_process_stderr(monkeypatch, stream: TextIO) -> None:
@@ -114,15 +125,17 @@ def test_exact_utf8_and_ascii_byte_operations_establish_ownership(monkeypatch):
         display.retire()
 
         assert recorded == [
-            (terminal.stream.fileno(), initial.encode("utf-8")),
+            (terminal.stream.fileno(), _acquire(initial).encode("utf-8")),
             (
                 terminal.stream.fileno(),
-                (_clear_controls(3) + replacement).encode("utf-8"),
+                _repaint(replacement).encode("utf-8"),
             ),
-            (terminal.stream.fileno(), _clear_controls(2).encode("utf-8")),
+            (terminal.stream.fileno(), _CLEAR_REGION.encode("utf-8")),
         ]
         assert terminal.read() == (
-            initial + _clear_controls(3) + replacement + _clear_controls(2)
+            _acquire(initial)
+            + _repaint(replacement)
+            + _CLEAR_REGION
         )
 
     recorded.clear()
@@ -133,8 +146,8 @@ def test_exact_utf8_and_ascii_byte_operations_establish_ownership(monkeypatch):
         display.retire()
 
         assert recorded == [
-            (terminal.stream.fileno(), replacement.encode("ascii")),
-            (terminal.stream.fileno(), _clear_controls(2).encode("ascii")),
+            (terminal.stream.fileno(), _acquire(replacement).encode("ascii")),
+            (terminal.stream.fileno(), _CLEAR_REGION.encode("ascii")),
         ]
 
 
@@ -170,8 +183,8 @@ def test_uncertain_writes_abandon_permanently_without_retry_or_cleanup(
 
         if stage != "initial":
             display.update(_DISCOVERY, elapsed_seconds=3.5)
-            assert terminal.read() == initial
-            assert attempts == [initial.encode("utf-8")]
+            assert terminal.read() == _acquire(initial)
+            assert attempts == [_acquire(initial).encode("utf-8")]
 
         if stage == "initial":
             display.update(_DISCOVERY, elapsed_seconds=3.5)
@@ -219,7 +232,7 @@ def test_unexpected_delivery_errors_and_interruption_propagate_after_abandon(
 
         if stage != "initial":
             display.update(_DISCOVERY, elapsed_seconds=3.5)
-            assert terminal.read() == initial
+            assert terminal.read() == _acquire(initial)
 
         expected_type = type(exception)
         with pytest.raises(expected_type) as caught:
@@ -252,7 +265,7 @@ def test_changed_destination_while_owned_abandons_without_clearing_replacement(
         _install_process_stderr(monkeypatch, original.stream)
         display = _ProgressDisplay(_OptionalStderrDestination())
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert original.read() == initial
+        assert original.read() == _acquire(initial)
 
         _install_process_stderr(monkeypatch, replacement.stream)
         if action == "update":
@@ -280,7 +293,7 @@ def test_repointed_descriptor_while_owned_abandons_without_clearing_replacement_
         _install_process_stderr(monkeypatch, original.stream)
         display = _ProgressDisplay(_OptionalStderrDestination())
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert original.read() == initial
+        assert original.read() == _acquire(initial)
 
         os.dup2(replacement.stream.fileno(), descriptor)
         try:
@@ -309,22 +322,23 @@ def test_destination_repointed_between_observation_and_submission_is_not_written
         _install_process_stderr(monkeypatch, original.stream)
         display = _ProgressDisplay(_OptionalStderrDestination())
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert original.read() == initial
+        assert original.read() == _acquire(initial)
 
-        session = display._session
-        assert session is not None
         descriptor = original.stream.fileno()
         saved_descriptor = os.dup(descriptor)
-        real_refresh = session.refresh
+        real_format = _progress_display._format_progress_frame
         repointed = [False]
 
-        def repointing_refresh(renderable):
-            operation = real_refresh(renderable)
-            os.dup2(replacement.stream.fileno(), descriptor)
-            repointed[0] = True
-            return operation
+        def repointing_format(*args, **kwargs):
+            frame = real_format(*args, **kwargs)
+            if not repointed[0]:
+                os.dup2(replacement.stream.fileno(), descriptor)
+                repointed[0] = True
+            return frame
 
-        monkeypatch.setattr(session, "refresh", repointing_refresh)
+        monkeypatch.setattr(
+            _progress_display, "_format_progress_frame", repointing_format
+        )
         try:
             display.update(_METADATA, elapsed_seconds=12.0)
         finally:
@@ -359,7 +373,7 @@ def test_same_descriptor_stream_substitution_while_owned_abandons(
         _install_process_stderr(monkeypatch, terminal.stream)
         display = _ProgressDisplay(_OptionalStderrDestination())
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert terminal.read() == initial
+        assert terminal.read() == _acquire(initial)
 
         replacement_stream = _new_stderr_text_wrapper(terminal.stream)
         try:
@@ -387,22 +401,23 @@ def test_same_descriptor_stream_substitution_before_submission_is_not_written(
         _install_process_stderr(monkeypatch, terminal.stream)
         display = _ProgressDisplay(_OptionalStderrDestination())
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert terminal.read() == initial
+        assert terminal.read() == _acquire(initial)
 
-        session = display._session
-        assert session is not None
-        real_refresh = session.refresh
+        real_format = _progress_display._format_progress_frame
         replacement_stream = _new_stderr_text_wrapper(terminal.stream)
         substituted = [False]
 
-        def substituting_refresh(renderable):
-            operation = real_refresh(renderable)
-            monkeypatch.setattr(sys, "stderr", replacement_stream)
-            monkeypatch.setattr(sys, "__stderr__", replacement_stream)
-            substituted[0] = True
-            return operation
+        def substituting_format(*args, **kwargs):
+            frame = real_format(*args, **kwargs)
+            if not substituted[0]:
+                monkeypatch.setattr(sys, "stderr", replacement_stream)
+                monkeypatch.setattr(sys, "__stderr__", replacement_stream)
+                substituted[0] = True
+            return frame
 
-        monkeypatch.setattr(session, "refresh", substituting_refresh)
+        monkeypatch.setattr(
+            _progress_display, "_format_progress_frame", substituting_format
+        )
         try:
             display.update(_METADATA, elapsed_seconds=12.0)
         finally:
@@ -445,15 +460,15 @@ def test_destination_observation_ignores_volatile_stat_timestamps(monkeypatch):
         monkeypatch.setattr(_progress_display.os, "fstat", advancing_fstat)
         display = _ProgressDisplay(_OptionalStderrDestination())
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert terminal.read() == initial
+        assert terminal.read() == _acquire(initial)
 
         offset[0] = 1
         display.update(_METADATA, elapsed_seconds=12.0)
-        assert terminal.read() == _clear_controls(2) + replacement
+        assert terminal.read() == _repaint(replacement)
 
         offset[0] = 2
         display.retire()
-        assert terminal.read() == _clear_controls(3)
+        assert terminal.read() == _CLEAR_REGION
 
 
 def test_redirected_process_stderr_receives_no_progress_or_terminal_probe(
@@ -513,7 +528,7 @@ def test_substituted_stderr_while_owned_abandons_without_clearing_or_leak(
         _install_process_stderr(monkeypatch, canonical.stream)
         display = _ProgressDisplay(_OptionalStderrDestination())
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert canonical.read() == initial
+        assert canonical.read() == _acquire(initial)
 
         selected: object = (
             _DeliveryStream(substitute.stream) if wrapped else substitute.stream
@@ -724,9 +739,9 @@ def test_optional_delivery_does_not_flush_shared_stderr_buffer(monkeypatch):
         display = _ProgressDisplay(_OptionalStderrDestination())
 
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert terminal.read() == initial
+        assert terminal.read() == _acquire(initial)
         display.retire()
-        assert terminal.read() == _clear_controls(2)
+        assert terminal.read() == _CLEAR_REGION
         terminal.stream.flush()
         assert terminal.read() == "Buffered"
 
@@ -789,7 +804,7 @@ def test_optional_delivery_leaves_required_wrapper_accounting_and_history_untouc
         display = _ProgressDisplay(_OptionalStderrDestination())
 
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert terminal.read() == initial
+        assert terminal.read() == _acquire(initial)
         assert wrapper.failures is failure_history and failure_history == [existing]
 
         real_write = os.write
@@ -811,7 +826,7 @@ def test_optional_delivery_leaves_required_wrapper_accounting_and_history_untouc
         succeeding = _ProgressDisplay(_OptionalStderrDestination())
         succeeding.update(_DISCOVERY, elapsed_seconds=3.5)
         succeeding.retire()
-        assert terminal.read() == initial + _clear_controls(2)
+        assert terminal.read() == _acquire(initial) + _CLEAR_REGION
         assert wrapper.failures is failure_history
         assert failure_history == [existing]
         assert wrapper.stream is terminal.stream
@@ -822,7 +837,7 @@ def test_failed_optional_erase_replay_does_not_precede_required_output(monkeypat
     with _stderr_pty(monkeypatch) as terminal:
         display = _ProgressDisplay(_OptionalStderrDestination())
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert terminal.read() == initial
+        assert terminal.read() == _acquire(initial)
 
         filler = _fill_pty(terminal)
         assert filler > 0
@@ -846,7 +861,7 @@ def test_interruption_during_retirement_validation_abandons_without_delivery(
     with _stderr_pty(monkeypatch) as terminal:
         display = _ProgressDisplay(_OptionalStderrDestination())
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert terminal.read() == initial
+        assert terminal.read() == _acquire(initial)
 
         interruption = exception_type("retirement validation interrupted")
         should_interrupt = [False]
@@ -885,7 +900,7 @@ def test_interruption_during_retirement_validation_abandons_without_delivery(
         assert terminal.read() == ""
 
 
-def test_interruption_in_delivery_revalidation_abandons_after_rich_advance(
+def test_interruption_in_delivery_revalidation_abandons_without_delivery(
     monkeypatch,
 ):
     initial = _frame(_DISCOVERY, columns=32, elapsed_seconds=3.5)
@@ -893,27 +908,27 @@ def test_interruption_in_delivery_revalidation_abandons_after_rich_advance(
         destination = _OptionalStderrDestination()
         display = _ProgressDisplay(destination)
         display.update(_DISCOVERY, elapsed_seconds=3.5)
-        assert terminal.read() == initial
+        assert terminal.read() == _acquire(initial)
 
-        rich_advanced = [False]
+        prepared = [False]
         inject_interrupt = [False]
-        session = display._session
-        assert session is not None
-        real_refresh = session.refresh
+        real_format = _progress_display._format_progress_frame
 
-        def tracking_refresh(renderable):
-            rich_advanced[0] = True
-            return real_refresh(renderable)
+        def tracking_format(*args, **kwargs):
+            prepared[0] = True
+            return real_format(*args, **kwargs)
 
         interruption = KeyboardInterrupt("delivery revalidation interrupted")
         real_observe = destination.observe
 
         def checking_observe():
-            if inject_interrupt[0] and rich_advanced[0]:
+            if inject_interrupt[0] and prepared[0]:
                 raise interruption
             return real_observe()
 
-        monkeypatch.setattr(session, "refresh", tracking_refresh)
+        monkeypatch.setattr(
+            _progress_display, "_format_progress_frame", tracking_format
+        )
         monkeypatch.setattr(destination, "observe", checking_observe)
         attempts = []
         real_write = os.write
@@ -928,7 +943,7 @@ def test_interruption_in_delivery_revalidation_abandons_after_rich_advance(
             display.update(_METADATA, elapsed_seconds=12.0)
 
         assert caught.value is interruption
-        assert rich_advanced[0] is True
+        assert prepared[0] is True
         assert attempts == []
         assert terminal.read() == ""
 
@@ -1130,12 +1145,14 @@ display = _ProgressDisplay(_OptionalStderrDestination())
 display.update(FileDiscoveryProgress(1284), elapsed_seconds=3.5)
 display.retire()
 """
-    initial = _frame(_DISCOVERY, columns=32, elapsed_seconds=3.5).encode("utf-8")
     result = _run_python_on_pty(code, flags=("-u",))
 
     assert result.returncode == 0
     assert result.stdout == b""
-    assert result.stderr_output == initial + _clear_controls(2).encode("utf-8")
+    assert result.stderr_output == (
+        _acquire(_frame(_DISCOVERY, columns=32, elapsed_seconds=3.5))
+        + _CLEAR_REGION
+    ).encode("utf-8")
 
 
 def test_subprocess_stdout_alias_substitution_does_not_receive_progress():
@@ -1272,8 +1289,8 @@ os._exit(0)
     closed_list = ",".join(map(str, closed_descriptors))
     result = _run_python_on_pty(code, closed_list)
     expected = (
-        _frame(_DISCOVERY, columns=32, elapsed_seconds=3.5)
-        + _clear_controls(2)
+        _acquire(_frame(_DISCOVERY, columns=32, elapsed_seconds=3.5))
+        + _CLEAR_REGION
     ).encode("utf-8")
 
     assert result.returncode == 0
@@ -1306,7 +1323,6 @@ if len(retire_results) != 1 or not isinstance(retire_results[0], BlockingIOError
 sys.stdout.write(f"done {count} {type(retire_results[0]).__name__}\n")
 sys.stdout.flush()
 """
-    initial = _frame(_DISCOVERY, columns=32, elapsed_seconds=3.5).encode("utf-8")
     result = _run_python_on_pty(code)
 
     assert result.returncode == 0
@@ -1315,7 +1331,12 @@ sys.stdout.flush()
     fill_count = int(parts[1])
     assert fill_count > 0
     assert parts[2] == b"BlockingIOError"
-    assert result.stderr_output == initial + b"x" * fill_count
+    assert result.stderr_output == (
+        _acquire(_frame(_DISCOVERY, columns=32, elapsed_seconds=3.5)).encode(
+            "utf-8"
+        )
+        + b"x" * fill_count
+    )
     assert b"Exception ignored" not in result.stderr_output
     assert b"Traceback" not in result.stderr_output
 
@@ -1395,7 +1416,9 @@ def run_inspection(argv):
 cli._run_inspection = run_inspection
 sys.exit(cli.main())
 """
-    initial = _frame(_DISCOVERY, columns=32, elapsed_seconds=3.5).encode("utf-8")
+    acquisition = _acquire(
+        _frame(_DISCOVERY, columns=32, elapsed_seconds=3.5)
+    ).encode("utf-8")
     full_fd = os.open("/dev/full", os.O_WRONLY)
     try:
         result = _run_python_on_pty(
@@ -1411,8 +1434,8 @@ sys.exit(cli.main())
     output = result.stderr_output
     assert marker.read_text() == "1"
     assert result.returncode == 1
-    assert initial not in output
-    assert _clear_controls(2).encode("utf-8") not in output
+    assert acquisition not in output
+    assert _CLEAR_REGION.encode("utf-8") not in output
     assert output.count(b"could not write standard output") == 1
     assert b"Files discovered: 0" in output
     assert b"Traceback" not in output

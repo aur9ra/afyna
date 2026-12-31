@@ -41,8 +41,7 @@ class RecordingDisplay:
         self.retire_calls += 1
 
 
-def _clear_controls(rows: int) -> str:
-    return "\r\x1b[2K" + "\x1b[1A\x1b[2K" * (rows - 1)
+CLEAR_REGION = "\r\x1b[2K" + "\x1b[1A\x1b[2K" * 3
 
 
 def _frame(progress: _ProgressActivity, *, columns: int, elapsed_seconds: float) -> str:
@@ -54,6 +53,18 @@ def _frame(progress: _ProgressActivity, *, columns: int, elapsed_seconds: float)
     )
     assert frame is not None
     return frame
+
+
+def _acquire(frame: str) -> str:
+    rows = frame.split("\n")
+    assert len(rows) == 4
+    return "\r\n".join("\r\x1b[2K" + row for row in rows)
+
+
+def _repaint(frame: str) -> str:
+    rows = frame.split("\n")
+    assert len(rows) == 4
+    return CLEAR_REGION + "\r\n".join(rows)
 
 
 @pytest.mark.parametrize(
@@ -237,6 +248,7 @@ def test_identical_suppressed_frame_still_blocks_next_ordinary_attempt(
     changed_elapsed = 3.6
     changed_frame = _frame(changed, columns=32, elapsed_seconds=changed_elapsed)
     assert changed_frame != first_frame
+    first_operation = _acquire(first_frame)
 
     with PtyTerminal(columns=32, rows=10) as terminal:
         destination = ControlledDestination(terminal.stream)
@@ -245,26 +257,26 @@ def test_identical_suppressed_frame_still_blocks_next_ordinary_attempt(
         gate = _ProgressGate(display, clock=clock)
 
         gate.update(first, elapsed_seconds=first_elapsed)
-        assert terminal.read() == first_frame
-        assert destination.write_calls == [first_frame]
+        assert terminal.read() == first_operation
+        assert destination.write_calls == [first_operation]
         assert destination.flush_calls == 1
 
         identical_at = 5.0 + _INTERVAL_SECONDS
         clock.set(identical_at)
         gate.update(first, elapsed_seconds=first_elapsed)
         assert terminal.read() == ""
-        assert destination.write_calls == [first_frame]
+        assert destination.write_calls == [first_operation]
         assert destination.flush_calls == 1
 
         clock.set(identical_at + 0.05)
         gate.update(changed, elapsed_seconds=changed_elapsed)
         assert terminal.read() == ""
-        assert destination.write_calls == [first_frame]
+        assert destination.write_calls == [first_operation]
         assert destination.flush_calls == 1
 
         clock.set(identical_at + _INTERVAL_SECONDS)
         gate.update(changed, elapsed_seconds=changed_elapsed)
-        replacement = _clear_controls(2) + changed_frame
+        replacement = _repaint(changed_frame)
         assert terminal.read() == replacement
-        assert destination.write_calls == [first_frame, replacement]
+        assert destination.write_calls == [first_operation, replacement]
         assert destination.flush_calls == 2

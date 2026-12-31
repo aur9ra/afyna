@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 
-"""Interpret inspection arguments, format reports, and run static inspection.
+"""Interpret inspection arguments, format reports, and run inspection.
 
 Formatting returns text without emitting it; inspection execution writes the
-prepared reports to stderr and stdout.
+prepared reports to stderr and stdout after retiring transient progress.
 """
 
 import argparse
@@ -18,6 +18,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO, cast
 
 from ._duration import _format_duration
+from ._progress_display import (
+    _OptionalStderrDestination,
+    _ProgressActivity,
+    _ProgressDisplay,
+    _ProgressGate,
+)
 from .album_grouping_report import format_album_grouping_report
 from .audio.observation import AudioFileObservationFailure
 from .discovery import discover_files
@@ -289,29 +295,66 @@ def _assemble_inspection_stderr(
     return _InspectionStderr(coverage=coverage, diagnostics="\n".join(diagnostic_lines))
 
 
-def _run_inspection(argv: Sequence[str]) -> int:
-    """Run one read-only static inspection and return its status."""
+def _make_progress_gate() -> _ProgressGate:
+    return _ProgressGate(_ProgressDisplay(_OptionalStderrDestination()))
+
+
+def _run_inspection(argv: Sequence[str], *, live_progress: bool = False) -> int:
+    """Run one read-only inspection and return its status.
+
+    Live progress requires an explicit console ownership handoff; terminal
+    eligibility alone never selects it.
+    """
     arguments = _parse_arguments(argv)
     source: Path = arguments.source
     extended = arguments.report_mode == "extended"
     stderr_color = sys.stderr.isatty() and not os.environ.get("NO_COLOR")
     stdout_color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
+    gate = _make_progress_gate() if live_progress else None
     started_at = time.monotonic()
-    discovery_inventory = discover_files(source)
-    metadata_inventory = observe_metadata_inventory(discovery_inventory)
-    grouping = propose_album_groupings_from_vorbis_comment_inventory(metadata_inventory)
-    grouping_report = format_album_grouping_report(
-        grouping.grouping_result,
-        extended=extended,
-        color=stdout_color,
-    )
-    prepared_stderr = _prepare_inspection_stderr(
-        metadata_inventory,
-        source,
-        color=stderr_color,
-    )
-    elapsed_seconds = time.monotonic() - started_at
+
+    def forward(progress: _ProgressActivity) -> None:
+        if gate is not None:
+            gate.update(progress, elapsed_seconds=time.monotonic() - started_at)
+
+    try:
+        if gate is None:
+            discovery_inventory = discover_files(source)
+            metadata_inventory = observe_metadata_inventory(discovery_inventory)
+        else:
+            discovery_inventory = discover_files(source, on_progress=forward)
+            metadata_inventory = observe_metadata_inventory(
+                discovery_inventory, on_progress=forward
+            )
+            # entered only after inventory return, never inferred from N/N or 0/0
+            forward("grouping")
+        grouping = propose_album_groupings_from_vorbis_comment_inventory(
+            metadata_inventory
+        )
+        grouping_report = format_album_grouping_report(
+            grouping.grouping_result,
+            extended=extended,
+            color=stdout_color,
+        )
+        prepared_stderr = _prepare_inspection_stderr(
+            metadata_inventory,
+            source,
+            color=stderr_color,
+        )
+        elapsed_seconds = time.monotonic() - started_at
+        # retire outside the measured interval and before assembly/output;
+        # a repeat retire after entry does no further display work
+        if gate is not None:
+            gate.retire()
+    except BaseException:
+        if gate is not None:
+            try:
+                gate.retire()
+            except BaseException:
+                # a cleanup failure must not replace the primary failure
+                pass
+        raise
 
     stderr_report = _assemble_inspection_stderr(
         prepared_stderr,
@@ -446,10 +489,18 @@ def _handle_run_exception(
     return 1
 
 
-def _process_main(stdout: _DeliveryStream, stderr: _DeliveryStream) -> int:
+def _process_main(
+    stdout: _DeliveryStream,
+    stderr: _DeliveryStream,
+    *,
+    live_progress: bool = False,
+) -> int:
     parser_exit = False
     try:
-        status = _run_inspection(sys.argv[1:])
+        if live_progress:
+            status = _run_inspection(sys.argv[1:], live_progress=True)
+        else:
+            status = _run_inspection(sys.argv[1:])
     except SystemExit as exit_signal:
         parser_exit = True
         code = exit_signal.code
@@ -485,8 +536,7 @@ def _process_main(stdout: _DeliveryStream, stderr: _DeliveryStream) -> int:
     return _handle_delivery_failure("stderr", stderr.failures[0], stdout, stderr)
 
 
-def main() -> int:
-    """Run inspection from process arguments and complete stdout/stderr stream delivery."""
+def _main(*, live_progress: bool) -> int:
     original_stdout = sys.stdout
     original_stderr = sys.stderr
     stdout = _DeliveryStream(original_stdout)
@@ -495,7 +545,9 @@ def main() -> int:
     sys.stderr = cast(TextIO, stderr)
     try:
         try:
-            return _process_main(stdout, stderr)
+            return _process_main(
+                stdout, stderr, live_progress=live_progress
+            )
         except KeyboardInterrupt:
             # suppress late buffered output and diagnostics after interruption
             _silence_delivery(stdout)
@@ -504,3 +556,13 @@ def main() -> int:
     finally:
         sys.stdout = original_stdout
         sys.stderr = original_stderr
+
+
+def main() -> int:
+    """Run inspection without console handoff and complete stream delivery."""
+    return _main(live_progress=False)
+
+
+def _console_main() -> int:
+    """Installed console-script entry point carrying launch ownership handoff."""
+    return _main(live_progress=True)

@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
 
-"""Render synthetic progress frames for terminal inspection.
+"""Render synthetic four-row progress frames for terminal inspection.
 
-Every run also ends with metadata counter-layout boundaries at a fixed timer
-(1:00:00) and total (1,000): the ordinary layouts at widths 32 and 24, the
-exact two-cell cutoff at 25 versus 24, and the bar boundary at 23 versus 22.
-All barless frames (discovery, grouping, width-22 metadata, and empty 0/0)
-have exactly two rows.
-Two long-counter cases at width 24 follow: a 24-cell counter fitting beside
-a 19-cell bar, and a 25-cell counter that returns no frame.
+Every frame has four stable logical rows: activity label, optional bar,
+elapsed time, and counts. Rows an activity does not use stay blank. Every run
+also ends with metadata counter-layout boundaries at a fixed timer (1:00:00)
+and total (1,000): the ordinary layouts at widths 32 and 24, the bar-width
+cutoffs at 25 versus 24 and 23 versus 22, and the barless width-22 layout.
+Two long-counter cases at width 24 follow: a 24-cell counter fitting on row
+four beside a 19-cell bar, and a 25-cell counter that returns no frame.
 
 Examples:
     uv run --locked --python 3.13 python -m tests.support.progress_preview --color --width 32
