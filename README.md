@@ -37,20 +37,32 @@ Imports preserve file contents byte-for-byte.
 
 ## 🪉 status 🪉
 
-afyna is in early development. Read-only inspection is currently available:
+afyna is in early development. Read-only inspection and selection are currently available.
+FLAC is currently the supported metadata observation format.
+
+Inspection is non-interactive and read-only:
 
 ```sh
 afyna inspect SOURCE_DIRECTORY
-```
-
-Inspection currently supports FLAC metadata. Use `-e` `--extended` for a more detailed report:
-
-```sh
 afyna inspect --extended SOURCE_DIRECTORY
 ```
 
-Interactive selection and importing are not yet available. The behavior described above is
-afyna's intended direction.
+Selection shows proposed album groupings for you to accept or leave. These are
+not confirmed albums or import instructions. Selection is read-only and does not change any
+files. Run with:
+
+```sh
+afyna select SOURCE_DIRECTORY
+afyna select --extended SOURCE_DIRECTORY
+```
+
+The compact report summarizes the application's accepted proposals. The extended report adds
+supporting evidence and source-relative paths for each accepted proposal, it does not change the picker.
+
+Native fzf 0.60.2 or later for usage of `select`.
+`inspect` does not require it.
+
+Importing is not yet available.
 
 ## 🪉 licensing 🪉
 
