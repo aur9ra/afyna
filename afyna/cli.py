@@ -24,7 +24,21 @@ from ._progress_display import (
     _ProgressDisplay,
     _ProgressGate,
 )
+from .album_grouping_picker import (
+    AlbumGroupingPickerCancelled,
+    AlbumGroupingPickerFailure,
+    AlbumGroupingPickerFailureCause,
+    AlbumGroupingPickerNoAvailableChoices,
+    AlbumGroupingPickerNoMatchSubmitted,
+    AlbumGroupingPickerSelected,
+    pick_album_grouping_choices,
+)
 from .album_grouping_report import format_album_grouping_report
+from .album_grouping_selection import (
+    AlbumGroupingChoice,
+    prepare_album_grouping_choices,
+    selectable_album_groupings,
+)
 from .audio.observation import AudioFileObservationFailure
 from .discovery import discover_files
 from .inventory_grouping import propose_album_groupings_from_vorbis_comment_inventory
@@ -32,6 +46,7 @@ from .metadata_inventory import (
     MetadataObservationInventory,
     observe_metadata_inventory,
 )
+from .selected_album_grouping_report import format_selected_album_grouping_report
 
 if TYPE_CHECKING:
     from _typeshed import SupportsWrite
@@ -61,30 +76,48 @@ def _parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     inspect_parser = subparsers.add_parser(
         "inspect", allow_abbrev=False, help="Inspect a source directory"
     )
-    report_mode = inspect_parser.add_mutually_exclusive_group()
-    report_mode.add_argument(
-        "-c",
-        "--compact",
-        dest="report_mode",
-        action="store_const",
-        const="compact",
-        help="Show inspection report in a compact format",
+    select_parser = subparsers.add_parser(
+        "select",
+        allow_abbrev=False,
+        help="Select proposed album groupings from a source directory",
+        description=(
+            "Select proposed album groupings without modifying the collection. "
+            "Selection is read-only and requires native fzf 0.60.2 or later only "
+            "when proposals are available."
+        ),
     )
-    report_mode.add_argument(
-        "-e",
-        "--extended",
-        dest="report_mode",
-        action="store_const",
-        const="extended",
-        help="Show inspection report in an extended format",
-    )
-    inspect_parser.set_defaults(report_mode="compact")
-    inspect_parser.add_argument("source", metavar="SOURCE_DIRECTORY")
+    for command_parser, subject in (
+        (inspect_parser, "inspection report"),
+        (select_parser, "selected grouping report"),
+    ):
+        report_mode = command_parser.add_mutually_exclusive_group()
+        report_mode.add_argument(
+            "-c",
+            "--compact",
+            dest="report_mode",
+            action="store_const",
+            const="compact",
+            help=f"Show {subject} in a compact format",
+        )
+        report_mode.add_argument(
+            "-e",
+            "--extended",
+            dest="report_mode",
+            action="store_const",
+            const="extended",
+            help=f"Show {subject} in an extended format",
+        )
+        command_parser.set_defaults(report_mode="compact")
+        command_parser.add_argument("source", metavar="SOURCE_DIRECTORY")
 
     namespace = parser.parse_args(argv)
     raw_source: str = namespace.source
     if not raw_source:
-        inspect_parser.error("source directory must not be empty")
+        parser_by_command = {
+            "inspect": inspect_parser,
+            "select": select_parser,
+        }
+        parser_by_command[namespace.command].error("source directory must not be empty")
     source = Path(raw_source)
     if not source.is_absolute():
         source = Path.cwd() / source
@@ -263,6 +296,22 @@ def _format_elapsed(duration_seconds: float, *, color: bool = False) -> str:
     return f"Elapsed: {_style(_format_duration(duration_seconds), '2', color)}"
 
 
+def _format_diagnostic_sections(
+    sections: tuple[tuple[str, tuple[str, ...]], ...],
+) -> str | None:
+    """Render prepared diagnostic sections without coverage framing."""
+    if not sections:
+        return None
+    lines: list[str] = []
+    for index, (heading, diagnostics) in enumerate(sections):
+        if index:
+            lines.append("")
+        lines.append(heading)
+        for diagnostic in diagnostics:
+            lines.extend(diagnostic.split("\n"))
+    return "\n".join(lines)
+
+
 def _assemble_inspection_stderr(
     prepared: _PreparedInspectionStderr,
     elapsed_seconds: float,
@@ -282,25 +331,74 @@ def _assemble_inspection_stderr(
         )
     )
 
-    if not prepared.diagnostic_sections:
+    diagnostics = _format_diagnostic_sections(prepared.diagnostic_sections)
+    if diagnostics is None:
         return _InspectionStderr(coverage=coverage, diagnostics=None)
-
-    diagnostic_lines = [rule]
-    for index, (heading, diagnostics) in enumerate(prepared.diagnostic_sections):
-        if index:
-            diagnostic_lines.append("")
-        diagnostic_lines.append(heading)
-        for diagnostic in diagnostics:
-            diagnostic_lines.extend(diagnostic.split("\n"))
-    return _InspectionStderr(coverage=coverage, diagnostics="\n".join(diagnostic_lines))
+    return _InspectionStderr(
+        coverage=coverage,
+        diagnostics=f"{rule}\n{diagnostics}",
+    )
 
 
 def _make_progress_gate() -> _ProgressGate:
     return _ProgressGate(_ProgressDisplay(_OptionalStderrDestination()))
 
 
+def _picker_failure_diagnostic(failure: AlbumGroupingPickerFailure) -> str:
+    cause = failure.cause
+    if cause is AlbumGroupingPickerFailureCause.INPUT_REJECTED:
+        return "afyna: album grouping choices could not be presented to the picker."
+    if cause is AlbumGroupingPickerFailureCause.LAUNCH_OR_COMMUNICATION_FAILED:
+        return "afyna: could not launch or communicate with the album grouping picker."
+    if cause is AlbumGroupingPickerFailureCause.UNEXPECTED_EXIT:
+        headline = "afyna: album grouping picker exited unexpectedly"
+    else:
+        headline = "afyna: album grouping picker returned invalid selection data"
+    if failure.status is None:
+        return f"{headline}."
+    return f"{headline} (exit status {failure.status})."
+
+
+def _present_selection(
+    choices: tuple[AlbumGroupingChoice, ...],
+    diagnostics: str | None,
+    *,
+    source: Path,
+    extended: bool,
+    stdout_color: bool,
+    base_status: int,
+) -> int:
+    """Deliver retained diagnostics, interact natively, and report the outcome."""
+    if diagnostics is not None:
+        # required delivery must complete before terminal ownership passes
+        sys.stderr.write(diagnostics + "\n")
+        sys.stderr.flush()
+    outcome = pick_album_grouping_choices(choices)
+    if isinstance(outcome, AlbumGroupingPickerSelected):
+        report = format_selected_album_grouping_report(
+            outcome.choices,
+            source_directory=source,
+            extended=extended,
+            color=stdout_color,
+        )
+        sys.stdout.write(report + "\n")
+        return base_status
+    if isinstance(outcome, AlbumGroupingPickerCancelled):
+        return base_status
+    if isinstance(outcome, AlbumGroupingPickerNoAvailableChoices):
+        sys.stderr.write("No proposed album groupings available.\n")
+        return base_status
+    if isinstance(outcome, AlbumGroupingPickerNoMatchSubmitted):
+        sys.stderr.write("No matching album groupings selected.\n")
+        return base_status
+    if isinstance(outcome, AlbumGroupingPickerFailure):
+        sys.stderr.write(_picker_failure_diagnostic(outcome) + "\n")
+        return 1
+    raise AssertionError("unhandled picker outcome")
+
+
 def _run_inspection(argv: Sequence[str], *, live_progress: bool = False) -> int:
-    """Run one read-only inspection and return its status.
+    """Run one read-only inspection or selection and return its status.
 
     Live progress requires an explicit console ownership handoff; terminal
     eligibility alone never selects it.
@@ -308,6 +406,7 @@ def _run_inspection(argv: Sequence[str], *, live_progress: bool = False) -> int:
     arguments = _parse_arguments(argv)
     source: Path = arguments.source
     extended = arguments.report_mode == "extended"
+    selecting = arguments.command == "select"
     stderr_color = sys.stderr.isatty() and not os.environ.get("NO_COLOR")
     stdout_color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 
@@ -318,6 +417,9 @@ def _run_inspection(argv: Sequence[str], *, live_progress: bool = False) -> int:
         if gate is not None:
             gate.update(progress, elapsed_seconds=time.monotonic() - started_at)
 
+    choices: tuple[AlbumGroupingChoice, ...] | None = None
+    grouping_report: str | None = None
+    elapsed_seconds: float | None = None
     try:
         if gate is None:
             discovery_inventory = discover_files(source)
@@ -332,19 +434,29 @@ def _run_inspection(argv: Sequence[str], *, live_progress: bool = False) -> int:
         grouping = propose_album_groupings_from_vorbis_comment_inventory(
             metadata_inventory
         )
-        grouping_report = format_album_grouping_report(
-            grouping.grouping_result,
-            extended=extended,
-            color=stdout_color,
-        )
-        prepared_stderr = _prepare_inspection_stderr(
-            metadata_inventory,
-            source,
-            color=stderr_color,
-        )
-        elapsed_seconds = time.monotonic() - started_at
-        # retire outside the measured interval and before assembly/output;
-        # a repeat retire after entry does no further display work
+        if selecting:
+            choices = prepare_album_grouping_choices(
+                selectable_album_groupings(grouping.grouping_result)
+            )
+            prepared_stderr = _prepare_inspection_stderr(
+                metadata_inventory,
+                source,
+                color=stderr_color,
+            )
+        else:
+            grouping_report = format_album_grouping_report(
+                grouping.grouping_result,
+                extended=extended,
+                color=stdout_color,
+            )
+            prepared_stderr = _prepare_inspection_stderr(
+                metadata_inventory,
+                source,
+                color=stderr_color,
+            )
+            elapsed_seconds = time.monotonic() - started_at
+        # retire outside the measured interval and before assembly/output or
+        # diagnostics/interaction; a repeat retire does no further display work
         if gate is not None:
             gate.retire()
     except BaseException:
@@ -356,6 +468,19 @@ def _run_inspection(argv: Sequence[str], *, live_progress: bool = False) -> int:
                 pass
         raise
 
+    base_status = 1 if metadata_inventory.discovery_errors else 0
+    if selecting:
+        assert choices is not None
+        return _present_selection(
+            choices,
+            _format_diagnostic_sections(prepared_stderr.diagnostic_sections),
+            source=source,
+            extended=extended,
+            stdout_color=stdout_color,
+            base_status=base_status,
+        )
+
+    assert grouping_report is not None and elapsed_seconds is not None
     stderr_report = _assemble_inspection_stderr(
         prepared_stderr,
         elapsed_seconds,
@@ -367,7 +492,7 @@ def _run_inspection(argv: Sequence[str], *, live_progress: bool = False) -> int:
     if stderr_report.diagnostics is not None:
         sys.stdout.flush()
         sys.stderr.write(stderr_report.diagnostics + "\n")
-    return 1 if metadata_inventory.discovery_errors else 0
+    return base_status
 
 
 class _DeliveryStream:
@@ -545,9 +670,7 @@ def _main(*, live_progress: bool) -> int:
     sys.stderr = cast(TextIO, stderr)
     try:
         try:
-            return _process_main(
-                stdout, stderr, live_progress=live_progress
-            )
+            return _process_main(stdout, stderr, live_progress=live_progress)
         except KeyboardInterrupt:
             # suppress late buffered output and diagnostics after interruption
             _silence_delivery(stdout)
