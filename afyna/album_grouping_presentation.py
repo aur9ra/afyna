@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
-"""Compact presentation shared by grouping inspection and choice preparation."""
+"""Proposal presentation shared by inspection, preparation, and reporting."""
 
 import unicodedata
 
@@ -107,3 +107,52 @@ def proposal_order_key(
     else:
         credits = (proposal.stated_track_artist_credit.casefold(),)
     return credits, proposal.candidate.album_title.casefold()
+
+
+def _style(text: str, code: str, color: bool) -> str:
+    return f"\x1b[{code}m{text}\x1b[0m" if color else text
+
+
+def _proposal_evidence_label_and_credits(
+    proposal: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
+) -> tuple[str, tuple[str, ...]]:
+    credits = proposal_credits(proposal)
+    if isinstance(proposal, AlbumArtistCreditSetGroupingProposal):
+        label = "Album artist" if len(credits) == 1 else "Album artist credits"
+        return label, credits
+    return "Track artist", credits
+
+
+def _proposal_evidence_line(
+    proposal: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
+    *,
+    color: bool,
+) -> str:
+    label, credits = _proposal_evidence_label_and_credits(proposal)
+    protect_comma = len(credits) > 1
+    credit = ", ".join(
+        literal(
+            value,
+            quote=protect_comma and has_comma_list_collision(value),
+        )
+        for value in credits
+    )
+    return f"  {_style(label + ':', '2', color)} {credit}"
+
+
+def proposal_rows(
+    proposal: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
+    *,
+    extended: bool,
+    color: bool,
+) -> list[str]:
+    """Render one proposal in compact or extended presentation."""
+    count = _style(f" ({len(proposal.candidate.characterizations)})", "2", color)
+    marker = _style("+", "32", color)
+    if extended:
+        title = literal(proposal.candidate.album_title)
+        return [
+            f"{marker} {title}{count}",
+            _proposal_evidence_line(proposal, color=color),
+        ]
+    return [f"{marker} {compact_proposal_description(proposal)}{count}"]

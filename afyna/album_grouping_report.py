@@ -10,11 +10,10 @@ from .album_candidate_artist_evidence import (
     summarize_album_candidate_artist_evidence,
 )
 from .album_grouping_presentation import (
-    compact_proposal_description,
     has_comma_list_collision,
     literal,
-    proposal_credits,
     proposal_order_key,
+    proposal_rows,
 )
 from .album_grouping_proposals import (
     AlbumArtistCreditSetGroupingProposal,
@@ -111,40 +110,13 @@ def _unresolved_rows(
     return [heading, *_evidence_lines(evidence, color=color)]
 
 
-def _proposal_label_and_credits(
-    outcome: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
-) -> tuple[str, tuple[str, ...]]:
-    credits = proposal_credits(outcome)
-    if isinstance(outcome, AlbumArtistCreditSetGroupingProposal):
-        label = "Album artist" if len(credits) == 1 else "Album artist credits"
-        return label, credits
-    return "Track artist", credits
-
-
 def _proposal_rows(
     outcome: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
     *,
     extended: bool,
     color: bool,
 ) -> list[str]:
-    label, credits = _proposal_label_and_credits(outcome)
-    count = _style(f" ({len(outcome.candidate.characterizations)})", "2", color)
-    marker = _style("+", "32", color)
-    if extended:
-        title = literal(outcome.candidate.album_title)
-        protect_comma = len(credits) > 1
-        credit = ", ".join(
-            literal(
-                value,
-                quote=protect_comma and has_comma_list_collision(value),
-            )
-            for value in credits
-        )
-        return [
-            f"{marker} {title}{count}",
-            f"  {_style(label + ':', '2', color)} {credit}",
-        ]
-    return [f"{marker} {compact_proposal_description(outcome)}{count}"]
+    return proposal_rows(outcome, extended=extended, color=color)
 
 
 def _candidate_rows(
