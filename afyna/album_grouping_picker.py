@@ -11,11 +11,11 @@ original zero-based prepared positions of accepted rows.
 
 import os
 import subprocess
-import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 
 from .album_grouping_selection import AlbumGroupingChoice
+from .compact_record import RECORD_TERMINATOR, encode_compact_record
 
 _INVOCATION = (
     "fzf",
@@ -31,9 +31,6 @@ _ISOLATED_ENVIRONMENT_VARIABLES = (
     "FZF_DEFAULT_OPTS_FILE",
     "FZF_DEFAULT_COMMAND",
 )
-_DIM = b"\x1b[2m"
-_RESET = b"\x1b[0m"
-_RECORD_TERMINATOR = b"\x00"
 
 
 @dataclass(frozen=True)
@@ -84,22 +81,14 @@ type AlbumGroupingPickerOutcome = (
 )
 
 
-def _is_safe_description(description: str) -> bool:
-    return all(
-        character.isprintable() or unicodedata.category(character) == "Zs"
-        for character in description
-    )
-
-
-def _encode_choice_record(choice: AlbumGroupingChoice) -> bytes:
-    count = _DIM + b"(" + str(choice.occurrence_count).encode("ascii") + b")" + _RESET
-    return choice.description.encode("utf-8") + b" " + count + _RECORD_TERMINATOR
-
-
 def _encode_choices(choices: tuple[AlbumGroupingChoice, ...]) -> bytes | None:
-    if any(not _is_safe_description(choice.description) for choice in choices):
+    try:
+        return b"".join(
+            encode_compact_record(choice.description, choice.occurrence_count)
+            for choice in choices
+        )
+    except ValueError:
         return None
-    return b"".join(_encode_choice_record(choice) for choice in choices)
 
 
 def _child_environment() -> dict[str, str]:
@@ -110,11 +99,11 @@ def _child_environment() -> dict[str, str]:
 
 
 def _selected_positions(stdout: bytes, choice_count: int) -> tuple[int, ...] | None:
-    if not stdout or not stdout.endswith(_RECORD_TERMINATOR):
+    if not stdout or not stdout.endswith(RECORD_TERMINATOR):
         return None
     positions: list[int] = []
     seen: set[int] = set()
-    for record in stdout[:-1].split(_RECORD_TERMINATOR):
+    for record in stdout[:-1].split(RECORD_TERMINATOR):
         if not record.isdigit() or (len(record) > 1 and record.startswith(b"0")):
             return None
         try:
