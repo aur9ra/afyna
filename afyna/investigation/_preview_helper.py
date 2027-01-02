@@ -16,9 +16,15 @@ from ._presentation_snapshot import (
     PresentationSnapshotReader,
     PresentationSnapshotRequestError,
 )
+from ._preview_invocation import (
+    HELPER_MODULE,
+    STANDARD_STREAMS,
+    PreviewHelperInvocationError as PreviewHelperInvocationError,
+    format_address,
+    format_snapshot_descriptor,
+    interpreter_invocation_path,
+)
 
-_HELPER_MODULE = "afyna.investigation._preview_helper"
-_STANDARD_STREAMS = frozenset({0, 1, 2})
 _MAX_ADDRESS_DIGITS = 20
 _SUCCESS_STATUS = 0
 _UNAVAILABLE_STATUS = 1
@@ -27,10 +33,6 @@ _INVALID_REQUEST_DIAGNOSTIC = b"afyna presentation helper: invalid request\n"
 _UNAVAILABLE_DIAGNOSTIC = (
     b"afyna presentation helper: presentation unavailable or delivery failed\n"
 )
-
-
-class PreviewHelperInvocationError(RuntimeError):
-    """A production private presentation helper invocation cannot be formed."""
 
 
 class _InvalidRequest(Exception):
@@ -53,48 +55,20 @@ class _OccurrenceRequest:
 type _Request = _GroupingRequest | _OccurrenceRequest
 
 
-def _interpreter_invocation_path() -> str:
-    executable = sys.executable
-    if not isinstance(executable, str) or not executable:
-        raise PreviewHelperInvocationError(
-            "running interpreter invocation path is unavailable"
-        )
-    if not os.path.isabs(executable):
-        raise PreviewHelperInvocationError(
-            "running interpreter invocation path is not absolute"
-        )
-    if not os.path.isfile(executable) or not os.access(executable, os.X_OK):
-        raise PreviewHelperInvocationError(
-            "running interpreter invocation path is not executable"
-        )
-    return executable
-
-
-def _format_address(value: int, *, label: str) -> str:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise PreviewHelperInvocationError(f"{label} must be a non-negative integer")
-    return str(value)
-
-
 def grouping_preview_invocation(
     snapshot: PresentationSnapshot, collection_position: int
 ) -> tuple[str, ...]:
     """Build the isolated helper invocation for one focused grouping preview."""
-    executable = _interpreter_invocation_path()
-    descriptor = snapshot.descriptor
-    descriptor_text = _format_address(descriptor, label="snapshot descriptor")
-    if descriptor in _STANDARD_STREAMS:
-        raise PreviewHelperInvocationError(
-            "snapshot descriptor must differ from standard streams"
-        )
+    executable = interpreter_invocation_path()
+    descriptor_text = format_snapshot_descriptor(snapshot.descriptor)
     return (
         executable,
         "-I",
         "-m",
-        _HELPER_MODULE,
+        HELPER_MODULE,
         "grouping",
         descriptor_text,
-        _format_address(collection_position, label="collection position"),
+        format_address(collection_position, label="collection position"),
     )
 
 
@@ -104,22 +78,17 @@ def occurrence_details_invocation(
     occurrence_position: int,
 ) -> tuple[str, ...]:
     """Build the isolated helper invocation for one occurrence's details."""
-    executable = _interpreter_invocation_path()
-    descriptor = snapshot.descriptor
-    descriptor_text = _format_address(descriptor, label="snapshot descriptor")
-    if descriptor in _STANDARD_STREAMS:
-        raise PreviewHelperInvocationError(
-            "snapshot descriptor must differ from standard streams"
-        )
+    executable = interpreter_invocation_path()
+    descriptor_text = format_snapshot_descriptor(snapshot.descriptor)
     return (
         executable,
         "-I",
         "-m",
-        _HELPER_MODULE,
+        HELPER_MODULE,
         "occurrence",
         descriptor_text,
-        _format_address(collection_position, label="collection position"),
-        _format_address(occurrence_position, label="occurrence position"),
+        format_address(collection_position, label="collection position"),
+        format_address(occurrence_position, label="occurrence position"),
     )
 
 
@@ -139,7 +108,7 @@ def _parse_address(value: str) -> int:
 
 def _parse_descriptor(value: str) -> int:
     descriptor = _parse_address(value)
-    if descriptor in _STANDARD_STREAMS:
+    if descriptor in STANDARD_STREAMS:
         raise _InvalidRequest
     return descriptor
 
