@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .album_grouping_presentation import literal, proposal_rows
 from .album_grouping_selection import AlbumGroupingChoice
+from .source_relative_pathname import source_relative_pathname
 
 _FOOTER_LINES = (
     "These groupings are suggestions and may not represent complete albums.",
@@ -26,25 +27,13 @@ def _summary(choices: tuple[AlbumGroupingChoice, ...]) -> str:
     return f"Selected: {groupings} {grouping_noun}, {files} {file_noun}"
 
 
-def _relative_pathname(path: Path, source_directory: Path) -> str:
-    source_parts = source_directory.parts
-    path_parts = path.parts
-    if (
-        len(path_parts) <= len(source_parts)
-        or path_parts[: len(source_parts)] != source_parts
-    ):
-        raise ValueError(
-            f"occurrence path {str(path)!r} is not beneath source directory "
-            f"{str(source_directory)!r}"
-        )
-    return "/".join(path_parts[len(source_parts) :])
-
-
 def _occurrence_lines(choice: AlbumGroupingChoice, source_directory: Path) -> list[str]:
     return [
         "    "
         + literal(
-            _relative_pathname(characterization.observation.path, source_directory)
+            source_relative_pathname(
+                characterization.observation.path, source_directory
+            )
         )
         for characterization in choice.proposal.candidate.characterizations
     ]
