@@ -5,13 +5,13 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from .album_grouping_presentation import literal
-from .audio.characterization import (
+from ..album_grouping_presentation import literal
+from ..audio.characterization import (
     AudioFileMetadataCharacterization,
     MetadataFieldCharacterization,
 )
-from .audio.observation import AudioFileMetadataEntry
-from .source_relative_pathname import source_relative_pathname
+from ..audio.observation import AudioFileMetadataEntry
+from ..source_relative_pathname import source_relative_pathname
 
 _ABSENT_INDICATOR = "absent"
 _BLANK_INDICATOR = "blank"

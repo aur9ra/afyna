@@ -15,7 +15,7 @@ from afyna import (
     ExactTitleAlbumCandidate,
     TrackArtistCreditGroupingProposal,
 )
-from afyna.album_grouping_investigation_presentation import (
+from afyna.investigation.collection import (
     prepare_album_grouping_investigation,
 )
 from afyna.album_grouping_presentation import compact_proposal_description

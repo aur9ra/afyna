@@ -14,7 +14,7 @@ from afyna.audio.characterization import (
 from afyna.audio.metadata_formats.vorbis_comment.characterization import (
     characterize_vorbis_comment,
 )
-from afyna.occurrence_investigation_presentation import (
+from afyna.investigation.occurrence import (
     format_occurrence_investigation_details,
     prepare_occurrence_investigation_presentation,
 )

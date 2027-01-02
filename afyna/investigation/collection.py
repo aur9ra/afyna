@@ -6,14 +6,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from .album_grouping_presentation import compact_proposal_description, literal
-from .album_grouping_proposals import (
+from ..album_grouping_presentation import compact_proposal_description, literal
+from ..album_grouping_proposals import (
     AlbumArtistCreditSetGroupingProposal,
     AlbumCandidateWithoutProposal,
     AlbumGroupingProposalResult,
     TrackArtistCreditGroupingProposal,
 )
-from .occurrence_investigation_presentation import (
+from .occurrence import (
     OccurrenceInvestigationPresentation,
     prepare_occurrence_investigation_presentation,
 )
