@@ -2,15 +2,9 @@
 
 """Album grouping reports for the terminal."""
 
-import re
-
-from .album_candidate_artist_evidence import (
-    AlbumCandidateArtistEvidence,
-    ArtistCreditEvidenceCount,
-    summarize_album_candidate_artist_evidence,
-)
+from .album_candidate_artist_evidence import summarize_album_candidate_artist_evidence
 from .album_grouping_presentation import (
-    has_comma_list_collision,
+    artist_evidence_lines,
     literal,
     proposal_order_key,
     proposal_rows,
@@ -21,23 +15,6 @@ from .album_grouping_proposals import (
     AlbumGroupingProposalResult,
     TrackArtistCreditGroupingProposal,
 )
-
-
-_EVIDENCE_STRUCTURAL_LITERALS = frozenset({"absent", "blank", "blank only"})
-_EVIDENCE_COUNT = re.compile(r"\(\d+\)")
-
-
-def _has_evidence_collision(value: str) -> bool:
-    return (
-        value in _EVIDENCE_STRUCTURAL_LITERALS
-        or has_comma_list_collision(value)
-        or any(character in value for character in "[];")
-        or _EVIDENCE_COUNT.search(value) is not None
-    )
-
-
-def _evidence_credit(value: str) -> str:
-    return literal(value, quote=_has_evidence_collision(value))
 
 
 def _style(text: str, code: str, color: bool) -> str:
@@ -61,41 +38,6 @@ def _summary(result: AlbumGroupingProposalResult) -> list[str]:
     ]
 
 
-def _evidence_pattern(pattern: ArtistCreditEvidenceCount, *, color: bool) -> str:
-    credits = sorted(pattern.nonblank_credits)
-    if not credits:
-        body = _style("blank only" if pattern.has_blank_entry else "absent", "2", color)
-    else:
-        rendered_credits = ", ".join(_evidence_credit(credit) for credit in credits)
-        if pattern.has_blank_entry:
-            body = f"[{rendered_credits}{_style('; blank', '2', color)}]"
-        elif len(credits) > 1:
-            body = f"[{rendered_credits}]"
-        else:
-            body = rendered_credits
-    return body + _style(f" ({pattern.occurrence_count})", "2", color)
-
-
-def _evidence_patterns(
-    patterns: tuple[ArtistCreditEvidenceCount, ...], *, color: bool
-) -> str:
-    ordered = sorted(patterns, key=lambda pattern: -pattern.occurrence_count)
-    return ", ".join(_evidence_pattern(pattern, color=color) for pattern in ordered)
-
-
-def _evidence_lines(
-    evidence: AlbumCandidateArtistEvidence, *, color: bool
-) -> list[str]:
-    fields = (
-        ("Album artist:", evidence.album_artist),
-        ("Track artist:", evidence.track_artist),
-    )
-    return [
-        f"  {_style(label, '2', color)} {_evidence_patterns(patterns, color=color)}"
-        for label, patterns in fields
-    ]
-
-
 def _unresolved_rows(
     outcome: AlbumCandidateWithoutProposal, *, extended: bool, color: bool
 ) -> list[str]:
@@ -107,7 +49,7 @@ def _unresolved_rows(
     evidence = summarize_album_candidate_artist_evidence(outcome.candidate)
     if not outcome.candidate.characterizations:
         return [heading]
-    return [heading, *_evidence_lines(evidence, color=color)]
+    return [heading, *artist_evidence_lines(evidence, color=color)]
 
 
 def _proposal_rows(

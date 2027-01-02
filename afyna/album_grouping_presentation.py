@@ -2,12 +2,22 @@
 
 """Proposal presentation shared by inspection, preparation, and reporting."""
 
+import re
 import unicodedata
+from typing import Literal
 
+from .album_candidate_artist_evidence import (
+    AlbumCandidateArtistEvidence,
+    ArtistCreditEvidenceCount,
+)
 from .album_grouping_proposals import (
     AlbumArtistCreditSetGroupingProposal,
     TrackArtistCreditGroupingProposal,
 )
+
+ProposalBasisKind = Literal["album_artist_credit_set", "track_artist_credit"]
+_EVIDENCE_STRUCTURAL_LITERALS = frozenset({"absent", "blank", "blank only"})
+_EVIDENCE_COUNT = re.compile(r"\(\d+\)")
 
 
 def has_comma_list_collision(value: str) -> bool:
@@ -113,30 +123,85 @@ def _style(text: str, code: str, color: bool) -> str:
     return f"\x1b[{code}m{text}\x1b[0m" if color else text
 
 
-def _proposal_evidence_label_and_credits(
+def _has_evidence_collision(value: str) -> bool:
+    return (
+        value in _EVIDENCE_STRUCTURAL_LITERALS
+        or has_comma_list_collision(value)
+        or any(character in value for character in "[];")
+        or _EVIDENCE_COUNT.search(value) is not None
+    )
+
+
+def _evidence_credit(value: str) -> str:
+    return literal(value, quote=_has_evidence_collision(value))
+
+
+def _evidence_pattern(pattern: ArtistCreditEvidenceCount, *, color: bool) -> str:
+    credits = sorted(pattern.nonblank_credits)
+    if not credits:
+        body = _style("blank only" if pattern.has_blank_entry else "absent", "2", color)
+    else:
+        rendered_credits = ", ".join(_evidence_credit(credit) for credit in credits)
+        if pattern.has_blank_entry:
+            body = f"[{rendered_credits}{_style('; blank', '2', color)}]"
+        elif len(credits) > 1:
+            body = f"[{rendered_credits}]"
+        else:
+            body = rendered_credits
+    return body + _style(f" ({pattern.occurrence_count})", "2", color)
+
+
+def _evidence_patterns(
+    patterns: tuple[ArtistCreditEvidenceCount, ...], *, color: bool
+) -> str:
+    ordered = sorted(patterns, key=lambda pattern: -pattern.occurrence_count)
+    return ", ".join(_evidence_pattern(pattern, color=color) for pattern in ordered)
+
+
+def artist_evidence_lines(
+    evidence: AlbumCandidateArtistEvidence, *, color: bool
+) -> list[str]:
+    """Render both independent artist-credit distributions."""
+    fields = (
+        ("Album artist:", evidence.album_artist),
+        ("Track artist:", evidence.track_artist),
+    )
+    return [
+        f"  {_style(label, '2', color)} {_evidence_patterns(patterns, color=color)}"
+        for label, patterns in fields
+    ]
+
+
+def proposal_basis_kind(
     proposal: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
-) -> tuple[str, tuple[str, ...]]:
-    credits = proposal_credits(proposal)
+) -> ProposalBasisKind:
     if isinstance(proposal, AlbumArtistCreditSetGroupingProposal):
-        label = "Album artist" if len(credits) == 1 else "Album artist credits"
-        return label, credits
-    return "Track artist", credits
+        return "album_artist_credit_set"
+    return "track_artist_credit"
 
 
-def _proposal_evidence_line(
-    proposal: AlbumArtistCreditSetGroupingProposal | TrackArtistCreditGroupingProposal,
+def proposal_basis_evidence_line(
+    kind: ProposalBasisKind,
+    credits: tuple[str, ...],
     *,
     color: bool,
+    quote_evidence_collisions: bool = False,
 ) -> str:
-    label, credits = _proposal_evidence_label_and_credits(proposal)
-    protect_comma = len(credits) > 1
-    credit = ", ".join(
-        literal(
-            value,
-            quote=protect_comma and has_comma_list_collision(value),
+    if kind == "album_artist_credit_set":
+        label = "Album artist" if len(credits) == 1 else "Album artist credits"
+    else:
+        label = "Track artist"
+    if quote_evidence_collisions:
+        credit = ", ".join(_evidence_credit(value) for value in credits)
+    else:
+        protect_comma = len(credits) > 1
+        credit = ", ".join(
+            literal(
+                value,
+                quote=protect_comma and has_comma_list_collision(value),
+            )
+            for value in credits
         )
-        for value in credits
-    )
     return f"  {_style(label + ':', '2', color)} {credit}"
 
 
@@ -153,6 +218,10 @@ def proposal_rows(
         title = literal(proposal.candidate.album_title)
         return [
             f"{marker} {title}{count}",
-            _proposal_evidence_line(proposal, color=color),
+            proposal_basis_evidence_line(
+                proposal_basis_kind(proposal),
+                proposal_credits(proposal),
+                color=color,
+            ),
         ]
     return [f"{marker} {compact_proposal_description(proposal)}{count}"]
